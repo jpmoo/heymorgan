@@ -4155,7 +4155,19 @@ async function synthesize(text) {
   }
 }
 
+// A time as it is said, not as it is written: the voices read "8:01" as
+// "8 zero 1". "9:00 AM" is "9 AM", "9:00" alone "9 o'clock", "8:05" "8 oh 5".
+export function spokenTimes(text) {
+  return text.replace(/(?<![\d:])\b(\d{1,2}):(\d{2})(?![\d:])(\s*(?:[AaPp]\.\s?[Mm]\.|[AaPp][Mm](?![A-Za-z])))?/g, (all, hour, minutes, half) => {
+    const said = minutes === "00" ? (half ? hour : `${hour} o'clock`)
+      : minutes[0] === "0" ? `${hour} oh ${minutes[1]}`
+      : `${hour} ${minutes}`;
+    return half ? `${said} ${half.trim().replace(/\./g, "").replace(/\s/g, "").toUpperCase()}` : said;
+  });
+}
+
 function speakText(text) {
+  text = spokenTimes(text);
   for (const [word, said] of Object.entries(cfg.pronunciations)) {
     text = text.replace(new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi"), said);
   }
