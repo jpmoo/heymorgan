@@ -5801,7 +5801,12 @@ function mirror(config) {
 function fromHome(event) {
   switch (event.type) {
     case "state":
-      if (!ownTurn) return;
+      // Not this device's turn: its state is its own, but a server gone idle while this device still shows it busy
+      // (a turn stopped, the link lost mid-turn) is taken, so nothing is left spinning.
+      if (!ownTurn) {
+        if (event.state === "idle" && state !== "idle" && !speaking() && !active) setState("idle");
+        return;
+      }
       quiet = Boolean(event.typed);
       if (event.state === "idle") {
         ownTurn = false;
@@ -5874,6 +5879,9 @@ async function clientCommand(command, rest, line, reply) {
     stopSpeech();
     ownSpoken = false;
     ownTurn = false;
+    // The turn is no longer this device's, so the server's "idle" that follows is not taken (fromHome): idle now,
+    // or the state it took from the server ("thinking") stayed, and everything following it spun on.
+    if (state !== "idle" && !speaking()) setState("idle");
   }
   if (["say", "type", "ask"].includes(command)) ownTurn = true;
   if (command === "say") { stopActive(); ownSpoken = true; spokenTurn = true; }
