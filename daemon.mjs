@@ -1758,6 +1758,82 @@ const noteVectors = new Map(); // note text -> its embedding
 let picked = ""; // the notes chosen for the turn in hand
 
 // Texts embedded for a client (the `embed` command): at most this many at once, each cut to this length.
+// `hear`: at most a minute of sound at a time; a voiceprint from a second and a half up (16 kHz, 16-bit).
+const HEAR_LONGEST = 60 * 32000;
+const HEAR_VOICED = 1.5 * 32000;
+
+// A meeting's words, distilled into what it came to (`distill`). Long meetings are read in parts, each part's notes
+// then read together. What is answered is only what the words support: a project or a date only when they say it.
+const DISTILL_PART = 40_000;
+async function distillMeeting(lines, request) {
+  const said = lines.map((line) => `${line.who || "Someone"}: ${line.text}`);
+  const parts = [];
+  let part = [];
+  let size = 0;
+  for (const line of said) {
+    if (size + line.length > DISTILL_PART && part.length) { parts.push(part.join("\n")); part = []; size = 0; }
+    part.push(line); size += line.length + 1;
+  }
+  if (part.length) parts.push(part.join("\n"));
+  const words = parts.length === 1 ? parts[0]
+    : (await Promise.all(parts.map((text, index) => distillAsk(
+      `Part ${index + 1} of ${parts.length} of a meeting, as said. Write plain notes of it: what was discussed, what was decided, `
+      + `and every task someone took on or was given, with who, and any day named. Keep the speakers' labels as they are.\n\n${text}`, null)))).join("\n\n");
+  const projects = (Array.isArray(request.projects) ? request.projects : []).map(String).slice(0, 80);
+  const people = (Array.isArray(request.people) ? request.people : []).map(String).slice(0, 80);
+  const today = String(request.today ?? new Date().toISOString().slice(0, 10));
+  const schema = {
+    type: "object",
+    properties: {
+      summary: { type: "string" },
+      outcome: { type: "string" },
+      decisions: { type: "array", items: { type: "string" } },
+      todos: { type: "array", items: { type: "object", properties: {
+        text: { type: "string" }, who: { type: "string" }, project: { type: "string" }, due: { type: "string" },
+      }, required: ["text", "who", "project", "due"] } },
+    },
+    required: ["summary", "outcome", "decisions", "todos"],
+  };
+  const answer = await distillAsk(
+    `You are distilling a meeting into notes for ${cfg.userName || "the user"}, who was in it. Today is ${today}.`
+    + (request.title ? ` The meeting: "${String(request.title).slice(0, 200)}".` : "")
+    + "\nspeakers are named by labels (\"Speaker 1\", \"You\") or names; keep them exactly as given."
+    + "\nsummary: what the meeting was about and what happened, in a few plain sentences."
+    + "\noutcome: where things were left — finished, or what remains open. One or two sentences."
+    + "\ndecisions: each thing actually decided, one per item; none if nothing was decided. Never invent one."
+    + "\ntodos: each task someone took on or was asked to do, as a short imperative (\"Send Dina the revised quote\"). who: the label or name of whoever is to do it, as given, or \"\" if no one was named."
+    + ` project: one of these exactly, only if the meeting plainly concerns it, else "": ${projects.length ? projects.map((p) => JSON.stringify(p)).join(", ") : "(none)"}.`
+    + " due: YYYY-MM-DD only if a day or deadline was clearly said (work out a weekday or \"next Friday\" from today), else \"\". Never guess a date."
+    + (people.length ? `\nPeople who may be mentioned by name: ${people.join(", ")}.` : "")
+    + `\n\nThe meeting:\n${words}`, schema);
+  const got = JSON.parse(answer);
+  const day = /^\d{4}-\d\d-\d\d$/;
+  return {
+    summary: String(got.summary ?? "").trim(),
+    outcome: String(got.outcome ?? "").trim(),
+    decisions: (Array.isArray(got.decisions) ? got.decisions : []).map((d) => String(d).trim()).filter(Boolean),
+    todos: (Array.isArray(got.todos) ? got.todos : []).map((t) => ({
+      text: String(t?.text ?? "").trim(), who: String(t?.who ?? "").trim(),
+      project: projects.includes(String(t?.project ?? "")) ? String(t.project) : "",
+      due: day.test(String(t?.due ?? "")) ? String(t.due) : "",
+    })).filter((t) => t.text),
+  };
+}
+async function distillAsk(content, schema) {
+  const response = await fetch(`${cfg.ollama.url}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(300_000),
+    body: JSON.stringify({
+      model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive,
+      options: { temperature: 0.1, num_ctx: 32768 }, ...(schema ? { format: schema } : {}),
+      messages: [{ role: "user", content }],
+    }),
+  });
+  if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
+  return String((await response.json()).message?.content ?? "");
+}
+
 const EMBED_MOST = 64;
 const EMBED_LONGEST = 8000;
 async function embedTexts(model, texts) {
@@ -5066,6 +5142,32 @@ function handle(line, socket) {
       const model = typeof request.model === "string" && request.model.trim() ? request.model.trim() : cfg.embedModel;
       embedTexts(model, texts.map((text) => text.slice(0, EMBED_LONGEST)))
         .then((embeddings) => reply({ ok: true, model, embeddings }), (error) => reply({ ok: false, error: error.message }));
+      return;
+    }
+    case "hear": {
+      // One stretch of a meeting being listened to (Talaris, 1.15): { pcm (16 kHz 16-bit mono, base64), prompt? } in,
+      // { ok, text, vector? } out — its words, and its voiceprint where it is long enough to tell a voice by. The
+      // sound is let go as soon as it is answered. Nothing said, kept, remembered or recorded.
+      let request;
+      try { request = JSON.parse(rest.join(" ")); } catch { return reply({ ok: false, error: "hear wants JSON: { pcm, prompt? }" }); }
+      if (!brainSpeech) return reply({ ok: false, error: "speech is not done here" });
+      const pcm = Buffer.from(String(request.pcm ?? ""), "base64");
+      if (pcm.length < 3200 || pcm.length > HEAR_LONGEST) return reply({ ok: false, error: "hear takes 0.1 to 60 seconds of sound" });
+      Promise.all([
+        brainSpeech.transcribe(pcm, String(request.prompt ?? "")),
+        pcm.length >= HEAR_VOICED ? brainSpeech.embed(pcm).catch(() => null) : null,
+      ]).then(([text, vector]) => reply({ ok: true, text: String(text ?? "").trim(), ...(vector ? { vector } : {}) }),
+        (error) => reply({ ok: false, error: error.message }));
+      return;
+    }
+    case "distill": {
+      // A meeting, distilled (1.15): { lines: [{ who, text }], title?, people?, projects?, today?, zone? } in;
+      // { ok, summary, outcome, decisions, todos } out. Nothing said, kept, remembered or recorded.
+      let request;
+      try { request = JSON.parse(rest.join(" ")); } catch { return reply({ ok: false, error: "distill wants JSON: { lines, … }" }); }
+      const lines = (Array.isArray(request.lines) ? request.lines : []).map((line) => ({ who: String(line?.who ?? "").slice(0, 60), text: String(line?.text ?? "").trim() })).filter((line) => line.text);
+      if (!lines.length) return reply({ ok: false, error: "nothing was said" });
+      distillMeeting(lines, request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
       return;
     }
     case "tools":
