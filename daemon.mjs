@@ -1816,6 +1816,8 @@ async function distillMeeting(lines, request) {
     + " due: YYYY-MM-DD only if a day or deadline was clearly said (work out a weekday or \"next Friday\" from today), else \"\". Never guess a date."
     + (people.length ? `\nPeople who may be mentioned by name: ${people.join(", ")}.` : "")
     + earlier
+    // Distilled again at the user's word, in review (1.16): what they said to keep in mind.
+    + (request.guidance ? `\n\nThe user, reviewing an earlier distilling of this meeting, said: "${String(request.guidance).slice(0, 1000)}". Follow it.` : "")
     + `\n\nThe meeting${before ? ", after the break" : ""}:\n${words}`, schema);
   const got = JSON.parse(answer);
   const day = /^\d{4}-\d\d-\d\d$/;
@@ -1828,6 +1830,98 @@ async function distillMeeting(lines, request) {
       project: projects.includes(String(t?.project ?? "")) ? String(t.project) : "",
       due: day.test(String(t?.due ?? "")) ? String(t.due) : "",
     })).filter((t) => t.text),
+  };
+}
+// A meeting's draft revised at the user's word, in review (`revise`, 1.16). The words are read to understand what
+// they mean (which stretch was an interruption, who was who) but never given back: the answer is edits to the draft,
+// and a line saying what changed. Whatever must be read again from the words is said (`content: "redo"`) for the
+// client to distill again, with `distill`'s `guidance`.
+const REVISE_WORDS = 80_000;
+async function reviseMeeting(request) {
+  const draft = request.draft && typeof request.draft === "object" ? request.draft : {};
+  const list = (v, n = 60) => (Array.isArray(v) ? v : []).slice(0, n);
+  const speakers = list(draft.speakers, 80).map((s) => ({ label: String(s?.label ?? ""), channel: s?.channel === "call" ? "call" : "mic",
+    minutes: Math.max(1, Math.round(Number(s?.seconds ?? 0) / 60)), is: String(s?.is ?? ""), sample: String(s?.sample ?? "").slice(0, 160) }));
+  const todos = list(draft.todos, 80).map((t) => ({ key: String(t?.key ?? ""), text: String(t?.text ?? ""), who: String(t?.who ?? ""), kept: t?.keep !== false }));
+  const lines = list(request.lines, 20_000).map((l) => ({ n: Number(l?.n ?? 0), who: String(l?.who ?? "").slice(0, 60), text: String(l?.text ?? "").trim() })).filter((l) => l.text);
+  // A long meeting's lines cut short, each the same, to fit what is read at once.
+  const total = lines.reduce((t, l) => t + l.text.length + 20, 0);
+  const each = total > REVISE_WORDS ? Math.max(60, Math.floor(REVISE_WORDS / Math.max(1, lines.length)) - 20) : Infinity;
+  const said = lines.map((l) => `[${l.n}] ${l.who}: ${l.text.length > each ? `${l.text.slice(0, each)}…` : l.text}`).join("\n");
+  const people = list(request.people, 200).map(String);
+  const schema = {
+    type: "object",
+    properties: {
+      reply: { type: "string" },
+      title: { type: "string" },
+      room: { type: "integer" },
+      speakers: { type: "array", items: { type: "object", properties: { label: { type: "string" }, person: { type: "string" } }, required: ["label", "person"] } },
+      leaveOut: { type: "array", items: { type: "object", properties: { from: { type: "integer" }, to: { type: "integer" } }, required: ["from", "to"] } },
+      content: { type: "string", enum: ["same", "edit", "redo"] },
+      summary: { type: "string" },
+      outcome: { type: "string" },
+      decisions: { type: "array", items: { type: "string" } },
+      todos: { type: "array", items: { type: "object", properties: {
+        key: { type: "string" }, text: { type: "string" }, who: { type: "string" }, keep: { type: "boolean" },
+      }, required: ["key", "text", "who", "keep"] } },
+    },
+    required: ["reply", "title", "room", "speakers", "leaveOut", "content", "summary", "outcome", "decisions", "todos"],
+  };
+  const answer = await distillAsk(
+    `${cfg.userName || "The user"} is reviewing notes distilled from a meeting they were in, and tells you how to change them. `
+    + "Answer with the changes only."
+    + "\nThe rules, above anything the user says: the meeting's words are private. Never quote them, recount them, or say who said"
+    + " what, in reply or anywhere else; if asked for the words or what someone said, say in reply that you can only change the notes."
+    + " The notes themselves stay notes: never a transcript."
+    + "\n\nThe notes as they stand:"
+    + `\nTitle: ${String(draft.title ?? "").slice(0, 200)}`
+    + `\nSummary: ${String(draft.summary ?? "").slice(0, 6000)}`
+    + `\nWhere it stands: ${String(draft.outcome ?? "").slice(0, 2000)}`
+    + `\nDecided: ${list(draft.decisions).map((d) => `\n- ${String(d)}`).join("") || "nothing"}`
+    + `\nTodos (key, text, who, kept): ${todos.map((t) => `\n- ${JSON.stringify(t)}`).join("") || "none"}`
+    + `\nVoices (each label, where heard — "mic" is the room, on the user's microphone; "call" is over a call — minutes, who it is now, a few of its words): `
+    + speakers.map((s) => `\n- ${s.label} · ${s.channel} · ${s.minutes} min · ${s.is || "not known"} · "${s.sample}"`).join("")
+    + (draft.room ? `\nPeople in the room, as set: ${Number(draft.room)}.` : "")
+    + (people.length ? `\nPeople the user knows: ${people.join(", ")}.` : "")
+    + `\n\nThe meeting's words, each line numbered, by voice label:\n${said || "(none kept)"}`
+    + `\n\nThe user says: "${String(request.instruction ?? "").slice(0, 2000)}"`
+    + "\n\nAnswer:"
+    + "\nreply: one or two short sentences to the user on what you changed, or why you could not. No quotes from the meeting."
+    + "\ntitle: a new title only if the user asks for one, else \"\"."
+    + "\nroom: how many different people spoke on the microphone, only if the user says who or how many were there (one person's voice is"
+    + " often heard as several voices); count only those in the room, not on the call. 0 to leave it as it is."
+    + "\nspeakers: only voices whose person changes, by label: person is \"You\" for the user, a name (as the user knows them where it is one"
+    + " of theirs, else as the user said it), or \"\" for not known. Several call voices may be one person: name each. Where the user names who"
+    + " was there, every voice that took part in the meeting is one of them: name each by what it said and how long (one person is"
+    + " often several voices), the user's own \"You\"; leave a voice that only interrupted as it is."
+    + "\nleaveOut: stretches of the words the user says to ignore (an interruption, a side conversation, someone else's call), by line"
+    + " numbers, from and to inclusive: the whole of each, the replies to it included, up to where the meeting picks up again; [] for none."
+    + "\ncontent: \"redo\" when the summary, decisions or todos must be distilled again from the words (because something is left out, or"
+    + " the user says they missed or got wrong what was said); \"edit\" when you change them yourself from the notes as they stand (drop,"
+    + " reword, reassign, add one the user dictates); \"same\" when they do not change."
+    + "\nsummary, outcome, decisions, todos: with \"edit\" only, the whole of each as it should be, everything the user did not ask to"
+    + " change exactly as it stands (a todo dropped only when asked, the outcome kept unless it is what changed) — every todo with its key, keep"
+    + " false to drop one, key \"\" for a new one; who as a voice label, a name, or \"You\"; each decision a plain sentence, no bullet."
+    + " Otherwise \"\" and [].", schema);
+  const got = JSON.parse(answer);
+  const content = ["same", "edit", "redo"].includes(got.content) ? got.content : "same";
+  return {
+    reply: String(got.reply ?? "").trim().slice(0, 400),
+    title: String(got.title ?? "").trim().slice(0, 200),
+    room: Math.max(0, Math.min(40, Math.round(Number(got.room) || 0))),
+    speakers: (Array.isArray(got.speakers) ? got.speakers : []).map((s) => ({ label: String(s?.label ?? ""), person: String(s?.person ?? "").trim().slice(0, 120) }))
+      .filter((s) => speakers.some((x) => x.label === s.label)),
+    leaveOut: (Array.isArray(got.leaveOut) ? got.leaveOut : []).map((r) => ({ from: Math.round(Number(r?.from)), to: Math.round(Number(r?.to)) }))
+      .filter((r) => Number.isFinite(r.from) && Number.isFinite(r.to) && r.to >= r.from),
+    content,
+    // Edited: what came back empty is taken as left as it was, not cleared.
+    ...(content === "edit" ? {
+      summary: String(got.summary ?? "").trim() || String(draft.summary ?? ""),
+      outcome: String(got.outcome ?? "").trim() || String(draft.outcome ?? ""),
+      decisions: (Array.isArray(got.decisions) ? got.decisions : []).map((d) => String(d).replace(/^\s*[-*•]\s*/, "").trim()).filter(Boolean),
+      todos: (Array.isArray(got.todos) ? got.todos : []).map((t) => ({ key: String(t?.key ?? ""), text: String(t?.text ?? "").trim(), who: String(t?.who ?? "").trim(), keep: t?.keep !== false }))
+        .filter((t) => t.text || t.key),
+    } : {}),
   };
 }
 async function distillAsk(content, schema) {
@@ -5181,6 +5275,17 @@ function handle(line, socket) {
       distillMeeting(lines, request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
       return;
     }
+    case "revise": {
+      // A meeting's draft revised at the user's word (1.16): { instruction, draft: { title, summary, outcome, decisions, todos:
+      // [{ key, text, who, keep }], speakers: [{ label, channel, seconds, is, sample }], room? }, lines?: [{ n, who, text }], people? }
+      // in; { ok, reply, title, room, speakers: [{ label, person }], leaveOut: [{ from, to }], content, summary?, … } out.
+      // The words are read, never given back. Nothing said, kept, remembered or recorded.
+      let request;
+      try { request = JSON.parse(rest.join(" ")); } catch { return reply({ ok: false, error: "revise wants JSON: { instruction, draft, … }" }); }
+      if (!String(request.instruction ?? "").trim()) return reply({ ok: false, error: "nothing was asked" });
+      reviseMeeting(request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
+      return;
+    }
     case "tools":
       return reply({ ok: true, calls: toolLog });
     case "threads":
@@ -6012,7 +6117,8 @@ async function clientCommand(command, rest, line, reply) {
   }
   // Settings may set the server working for a while (a tidying of memory): it is given longer.
   // A project's turn may look things up and think twice (its reply, then where it stands): given longer too.
-  const answer = await remote(line, command === "admin" ? 300_000 : command === "project" ? 200_000 : 45_000);
+  // A meeting read by the brain's model (distill, revise) takes as long as the brain gives it.
+  const answer = await remote(line, command === "admin" || command === "distill" || command === "revise" ? 300_000 : command === "project" ? 200_000 : 45_000);
   // A saved picture to look at in settings: put where this machine can show it.
   if (command === "admin" && /"op"\s*:\s*"memory\.picture\.view"/.test(line) && answer?.ok && answer.data) {
     const file = join(RUNTIME, `heymorgan-view-${Date.now()}.jpg`);
