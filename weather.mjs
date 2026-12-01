@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Jeff Moore
-// The weather, from Open-Meteo: free, no account and no key. Asked with a
+// The weather, from Open-Meteo: free, no account and no key — or, when it is down,
+// the US National Weather Service (`nwsForecast`), for a place in the United States. Asked with a
 // place's name (looked up by Open-Meteo's own geocoder) or with coordinates,
 // rounded to about a kilometre before they leave. What comes back is written
 // as the model reads best and says most easily: now, the next hours, and a
@@ -67,7 +68,14 @@ export async function forecast({ lat, lon, name }, units = "f") {
     daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,sunrise,sunset",
     temperature_unit: f ? "fahrenheit" : "celsius", wind_speed_unit: f ? "mph" : "kmh", precipitation_unit: f ? "inch" : "mm",
   });
-  const got = await get(`https://api.open-meteo.com/v1/forecast?${query}`);
+  let got;
+  try {
+    got = await get(`https://api.open-meteo.com/v1/forecast?${query}`);
+    if (got?.error) throw new Error(String(got.reason ?? "an error"));
+  } catch (error) {
+    // Down ("The service is overloaded"), or not answering: the National Weather Service, where it has the place.
+    try { return await nwsForecast({ lat, lon, name }, units); } catch { throw error; }
+  }
   const deg = f ? "°F" : "°C";
   const wind = f ? "mph" : "km/h";
   const rain = f ? "in" : "mm";
@@ -93,6 +101,41 @@ export async function forecast({ lat, lon, name }, units = "f") {
     lines.push(`${i === 0 ? "Today" : i === 1 ? "Tomorrow" : day}${i < 2 ? ` (${day})` : ""} [${days.time[i]}]: ${sky(days.weather_code[i])}, high ${t(days.temperature_2m_max[i])}, low ${t(days.temperature_2m_min[i])}, `
       + `${days.precipitation_probability_max[i] ?? 0}% chance of rain or snow${wet}, wind up to ${Math.round(days.wind_speed_10m_max[i])} ${wind}`
       + `${i === 0 ? `; sunrise ${days.sunrise[i].slice(11)}, sunset ${days.sunset[i].slice(11)}` : ""}.`);
+  }
+  return lines.join("\n");
+}
+
+// The US National Weather Service, for when Open-Meteo is down: free, no key, the United States only (anywhere else
+// it has no forecast, and this throws). Its own words for each day and night, which read well as they are.
+const NWS_HEADERS = { "User-Agent": "heymorgan weather", Accept: "application/geo+json" };
+async function nwsGet(url) {
+  const response = await fetch(url, { headers: NWS_HEADERS, signal: AbortSignal.timeout(12_000) });
+  if (!response.ok) throw new Error(`the National Weather Service answered ${response.status}`);
+  return response.json();
+}
+export async function nwsForecast({ lat, lon, name }, units = "f") {
+  const f = units === "f";
+  const point = (await nwsGet(`https://api.weather.gov/points/${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`)).properties;
+  const [hourly, daily] = await Promise.all([nwsGet(point.forecastHourly), nwsGet(point.forecast)]);
+  const deg = (p) => {
+    const t = Number(p.temperature);
+    const v = p.temperatureUnit === "F" ? (f ? t : (t - 32) * 5 / 9) : (f ? t * 9 / 5 + 32 : t);
+    return `${Math.round(v)}°${f ? "F" : "C"}`;
+  };
+  const rain = (p) => `${p.probabilityOfPrecipitation?.value ?? 0}% chance of rain or snow`;
+  const hours = hourly.properties.periods ?? [];
+  const now = hours[0];
+  if (!now) throw new Error("no forecast");
+  const lines = [`The weather ${name ? `in ${name}` : "where the user is"}, from the National Weather Service (times are local there, ${point.timeZone}).`,
+    `Now: ${now.shortForecast.toLowerCase()}, ${deg(now)}, wind ${now.windSpeed} ${now.windDirection}.`];
+  const coming = [];
+  for (let i = 1; i < hours.length && coming.length < 4; i += 3) {
+    const at = new Date(hours[i].startTime).toLocaleTimeString("en-US", { hour: "numeric", timeZone: point.timeZone });
+    coming.push(`${at} ${hours[i].shortForecast.toLowerCase()}, ${deg(hours[i])}, ${rain(hours[i])}`);
+  }
+  if (coming.length) lines.push(`Coming hours: ${coming.join("; ")}.`);
+  for (const p of (daily.properties.periods ?? []).slice(0, 14)) {
+    lines.push(`${p.name} [${p.startTime.slice(0, 10)}]: ${p.detailedForecast || `${p.shortForecast}, ${p.isDaytime ? "high" : "low"} ${deg(p)}`}`);
   }
   return lines.join("\n");
 }
