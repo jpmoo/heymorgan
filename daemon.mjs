@@ -1794,6 +1794,16 @@ async function distillMeeting(lines, request) {
     },
     required: ["summary", "outcome", "decisions", "todos"],
   };
+  // A meeting continued after a break (1.15): what the earlier part came to, the start the new words go onto.
+  const before = request.before && typeof request.before === "object" ? request.before : null;
+  const list = (v) => (Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 60);
+  const earlier = before ? "\n\nThis meeting broke and has continued. Earlier, before the break, it came to this:"
+    + `\nSummary: ${String(before.summary ?? "").slice(0, 4000)}`
+    + `\nWhere it stood: ${String(before.outcome ?? "").slice(0, 1000)}`
+    + `\nDecided: ${list(before.decisions).join("; ") || "nothing"}`
+    + `\nTasks already recorded (never list these again): ${list(before.todos).join("; ") || "none"}`
+    + "\nThe words below are only what was said after the break. Answer for the whole meeting: summary and outcome of all of it,"
+    + " decisions both earlier and new, and todos only the new ones not already recorded." : "";
   const answer = await distillAsk(
     `You are distilling a meeting into notes for ${cfg.userName || "the user"}, who was in it. Today is ${today}.`
     + (request.title ? ` The meeting: "${String(request.title).slice(0, 200)}".` : "")
@@ -1805,7 +1815,8 @@ async function distillMeeting(lines, request) {
     + ` project: one of these exactly, only if the meeting plainly concerns it, else "": ${projects.length ? projects.map((p) => JSON.stringify(p)).join(", ") : "(none)"}.`
     + " due: YYYY-MM-DD only if a day or deadline was clearly said (work out a weekday or \"next Friday\" from today), else \"\". Never guess a date."
     + (people.length ? `\nPeople who may be mentioned by name: ${people.join(", ")}.` : "")
-    + `\n\nThe meeting:\n${words}`, schema);
+    + earlier
+    + `\n\nThe meeting${before ? ", after the break" : ""}:\n${words}`, schema);
   const got = JSON.parse(answer);
   const day = /^\d{4}-\d\d-\d\d$/;
   return {
