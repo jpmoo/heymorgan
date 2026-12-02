@@ -1804,10 +1804,15 @@ async function distillMeeting(lines, request) {
     + (given.text ? `\n${String(given.text).slice(0, 12_000)}` : "")
     + "\nThe words were heard by a machine and may have names and terms wrong: where one is plainly a person or a thing named above, write it as it is"
     + " above. Being invited is not being there, and being on the agenda is not being discussed: report only what the words below show." : "";
+  // The user's own notes, taken as it went (1.19). They are kept beside these, as they are: not to be said again.
+  const taken = String(request.notes ?? "").trim().slice(0, 12_000);
+  const jotted = taken ? `\n\n${cfg.userName || "The user"}'s own notes, taken during the meeting:\n${taken}\n`
+    + "They are kept beside these notes as written. Use them for what mattered, for names and terms, and to make sense of words heard badly; where they have headings, follow those for topics."
+    + " Do not copy them out, and put nothing in from them alone that the words do not bear out, except a decision or a task they plainly state." : "";
   const words = parts.length === 1 ? parts[0]
     : (await Promise.all(parts.map((text, index) => distillAsk(
       `Part ${index + 1} of ${parts.length} of a meeting, as said. Write plain notes of it: what was discussed, what was decided, `
-      + `and every task someone took on or was given, with who, and any day named. Keep the speakers' labels as they are.${planned}\n\nThe words:\n${text}`, null)))).join("\n\n");
+      + `and every task someone took on or was given, with who, and any day named. Keep the speakers' labels as they are.${planned}${jotted}\n\nThe words:\n${text}`, null)))).join("\n\n");
   const projects = (Array.isArray(request.projects) ? request.projects : []).map(String).slice(0, 80);
   const people = (Array.isArray(request.people) ? request.people : []).map(String).slice(0, 80);
   const today = String(request.today ?? new Date().toISOString().slice(0, 10));
@@ -1853,6 +1858,7 @@ async function distillMeeting(lines, request) {
     + " due: YYYY-MM-DD only if a day or deadline was clearly said (work out a weekday or \"next Friday\" from today), else \"\". Never guess a date."
     + (people.length ? `\nPeople who may be mentioned by name: ${people.join(", ")}.` : "")
     + planned
+    + jotted
     + earlier
     // Distilled again at the user's word, in review (1.16): what they said to keep in mind.
     + (request.guidance ? `\n\nThe user, reviewing an earlier distilling of this meeting, said: "${String(request.guidance).slice(0, 1000)}". Follow it.` : "")
