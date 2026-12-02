@@ -32,6 +32,7 @@ import * as weather from "./weather.mjs";
 import { createAccess } from "./access.mjs";
 import { closest, deviceStore, voiceStore } from "./speaker.mjs";
 import { SPEECH_DEFAULTS, createSpeech, remoteSpeech } from "./speech.mjs";
+import { turnsOf } from "./turns.mjs";
 
 const HOME = homedir();
 const RUNTIME = process.env.XDG_RUNTIME_DIR ?? "/tmp";
@@ -1761,6 +1762,24 @@ let picked = ""; // the notes chosen for the turn in hand
 // `hear`: at most a minute of sound at a time; a voiceprint from a second and a half up (16 kHz, 16-bit).
 const HEAR_LONGEST = 60 * 32000;
 const HEAR_VOICED = 1.5 * 32000;
+const TURN_VOICED = 0.8 * 32000;
+async function hearTurns(pcm, prompt) {
+  const embed = (sound) => brainSpeech.embed(sound);
+  // The voices not to be told apart now (no voice model, say): the whole of it, one turn.
+  const pieces = await turnsOf(pcm, embed).catch(() => [{ from: 0, to: pcm.length }]);
+  const turns = [];
+  let next = 0;
+  await Promise.all([0, 1].map(async () => {
+    while (next < pieces.length) {
+      const at = next++;
+      const { from, to } = pieces[at];
+      const sound = pcm.subarray(from, to);
+      const [text, vector] = await Promise.all([brainSpeech.transcribe(sound, prompt), sound.length >= TURN_VOICED ? embed(sound).catch(() => null) : null]);
+      turns[at] = { at: from / 32000, seconds: sound.length / 32000, text: String(text ?? "").trim(), ...(vector ? { vector } : {}) };
+    }
+  }));
+  return turns;
+}
 
 // A meeting's words, distilled into what it came to (`distill`). Long meetings are read in parts, each part's notes
 // then read together. What is answered is only what the words support: a project or a date only when they say it.
@@ -5280,6 +5299,12 @@ function handle(line, socket) {
       if (!brainSpeech) return reply({ ok: false, error: "speech is not done here" });
       const pcm = Buffer.from(String(request.pcm ?? ""), "base64");
       if (pcm.length < 3200 || pcm.length > HEAR_LONGEST) return reply({ ok: false, error: "hear takes 0.1 to 60 seconds of sound" });
+      // Several people may have spoken in it: as turns, each with its own words and voiceprint (1.18).
+      if (request.turns) {
+        hearTurns(pcm, String(request.prompt ?? "")).then((turns) => reply({ ok: true, text: turns.map((turn) => turn.text).filter(Boolean).join(" "), turns }),
+          (error) => reply({ ok: false, error: error.message }));
+        return;
+      }
       Promise.all([
         brainSpeech.transcribe(pcm, String(request.prompt ?? "")),
         pcm.length >= HEAR_VOICED ? brainSpeech.embed(pcm).catch(() => null) : null,
