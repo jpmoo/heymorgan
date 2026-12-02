@@ -1775,10 +1775,20 @@ async function distillMeeting(lines, request) {
     part.push(line); size += line.length + 1;
   }
   if (part.length) parts.push(part.join("\n"));
+  // What was known of it beforehand (1.17): the calendar's event, its invitation or agenda, who was invited. For names
+  // spelled as they are, for what is meant, and for the order of the subjects — never for what happened.
+  const given = request.about && typeof request.about === "object" ? request.about : null;
+  const planned = given ? "\n\nKnown of the meeting beforehand, from the calendar (what was planned, not what happened):"
+    + (given.when ? `\nWhen: ${String(given.when).slice(0, 100)}` : "") + (given.where ? `\nWhere: ${String(given.where).slice(0, 200)}` : "")
+    + (given.organizer ? `\nCalled by: ${String(given.organizer).slice(0, 100)}` : "")
+    + (Array.isArray(given.invited) && given.invited.length ? `\nInvited: ${given.invited.map(String).slice(0, 80).join(", ")}` : "")
+    + (given.text ? `\n${String(given.text).slice(0, 12_000)}` : "")
+    + "\nThe words were heard by a machine and may have names and terms wrong: where one is plainly a person or a thing named above, write it as it is"
+    + " above. Being invited is not being there, and being on the agenda is not being discussed: report only what the words below show." : "";
   const words = parts.length === 1 ? parts[0]
     : (await Promise.all(parts.map((text, index) => distillAsk(
       `Part ${index + 1} of ${parts.length} of a meeting, as said. Write plain notes of it: what was discussed, what was decided, `
-      + `and every task someone took on or was given, with who, and any day named. Keep the speakers' labels as they are.\n\n${text}`, null)))).join("\n\n");
+      + `and every task someone took on or was given, with who, and any day named. Keep the speakers' labels as they are.${planned}\n\nThe words:\n${text}`, null)))).join("\n\n");
   const projects = (Array.isArray(request.projects) ? request.projects : []).map(String).slice(0, 80);
   const people = (Array.isArray(request.people) ? request.people : []).map(String).slice(0, 80);
   const today = String(request.today ?? new Date().toISOString().slice(0, 10));
@@ -1786,13 +1796,15 @@ async function distillMeeting(lines, request) {
     type: "object",
     properties: {
       summary: { type: "string" },
+      topics: { type: "array", items: { type: "object", properties: { title: { type: "string" }, said: { type: "string" } }, required: ["title", "said"] } },
+      notReached: { type: "array", items: { type: "string" } },
       outcome: { type: "string" },
       decisions: { type: "array", items: { type: "string" } },
       todos: { type: "array", items: { type: "object", properties: {
         text: { type: "string" }, who: { type: "string" }, project: { type: "string" }, due: { type: "string" },
       }, required: ["text", "who", "project", "due"] } },
     },
-    required: ["summary", "outcome", "decisions", "todos"],
+    required: ["summary", "topics", "notReached", "outcome", "decisions", "todos"],
   };
   // A meeting continued after a break (1.15): what the earlier part came to, the start the new words go onto.
   const before = request.before && typeof request.before === "object" ? request.before : null;
@@ -1808,13 +1820,20 @@ async function distillMeeting(lines, request) {
     `You are distilling a meeting into notes for ${cfg.userName || "the user"}, who was in it. Today is ${today}.`
     + (request.title ? ` The meeting: "${String(request.title).slice(0, 200)}".` : "")
     + "\nspeakers are named by labels (\"Speaker 1\", \"You\") or names; keep them exactly as given."
-    + "\nsummary: what the meeting was about and what happened, in a few plain sentences."
+    + "\nsummary: what the meeting was about and what it came to, in two or three plain sentences; the subjects themselves go in topics."
+    + "\ntopics: the meeting by subject, where it had more than one; [] for a short meeting about one thing. title: a few words"
+    + (given?.text ? " — where a subject is one the agenda or invitation names, that item, in its words; in the agenda's order, then the subjects it did not name" : ", in the order they came up")
+    + ". said: what was said of it and where it was left, in a few plain sentences, with who said what where it matters. What belongs to a subject goes"
+    + " under it, though it came up at another time. Leave out small talk."
+    + (given?.text ? "\nnotReached: agenda items the words show nothing of, each as the agenda has it; [] if there was no agenda. Never an item that is in topics."
+      : "\nnotReached: [].")
     + "\noutcome: where things were left — finished, or what remains open. One or two sentences."
     + "\ndecisions: each thing actually decided, one per item; none if nothing was decided. Never invent one."
     + "\ntodos: each task someone took on or was asked to do, as a short imperative (\"Send Dina the revised quote\"). who: the label or name of whoever is to do it, as given, or \"\" if no one was named."
     + ` project: one of these exactly, only if the meeting plainly concerns it, else "": ${projects.length ? projects.map((p) => JSON.stringify(p)).join(", ") : "(none)"}.`
     + " due: YYYY-MM-DD only if a day or deadline was clearly said (work out a weekday or \"next Friday\" from today), else \"\". Never guess a date."
     + (people.length ? `\nPeople who may be mentioned by name: ${people.join(", ")}.` : "")
+    + planned
     + earlier
     // Distilled again at the user's word, in review (1.16): what they said to keep in mind.
     + (request.guidance ? `\n\nThe user, reviewing an earlier distilling of this meeting, said: "${String(request.guidance).slice(0, 1000)}". Follow it.` : "")
@@ -1823,6 +1842,8 @@ async function distillMeeting(lines, request) {
   const day = /^\d{4}-\d\d-\d\d$/;
   return {
     summary: String(got.summary ?? "").trim(),
+    topics: (Array.isArray(got.topics) ? got.topics : []).map((t) => ({ title: String(t?.title ?? "").trim(), said: String(t?.said ?? "").trim() })).filter((t) => t.title && t.said),
+    notReached: given?.text ? (Array.isArray(got.notReached) ? got.notReached : []).map((x) => String(x).trim()).filter(Boolean) : [],
     outcome: String(got.outcome ?? "").trim(),
     decisions: (Array.isArray(got.decisions) ? got.decisions : []).map((d) => String(d).trim()).filter(Boolean),
     todos: (Array.isArray(got.todos) ? got.todos : []).map((t) => ({
@@ -1899,6 +1920,7 @@ async function reviseMeeting(request) {
     + "\ncontent: \"redo\" when the summary, decisions or todos must be distilled again from the words (because something is left out, or"
     + " the user says they missed or got wrong what was said); \"edit\" when you change them yourself from the notes as they stand (drop,"
     + " reword, reassign, add one the user dictates); \"same\" when they do not change."
+    + "\nThe summary may go by subject, each paragraph beginning with its name in bold (**Budget:**): keep them so."
     + "\nsummary, outcome, decisions, todos: with \"edit\" only, the whole of each as it should be, everything the user did not ask to"
     + " change exactly as it stands (a todo dropped only when asked, the outcome kept unless it is what changed) — every todo with its key, keep"
     + " false to drop one, key \"\" for a new one; who as a voice label, a name, or \"You\"; each decision a plain sentence, no bullet."
