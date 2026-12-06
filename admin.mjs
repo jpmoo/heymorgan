@@ -60,7 +60,7 @@ export function createAdmin(d) {
     // ------------------------------------------------------------ settings
     "config.get": async () => ({
       name: d.cfg.name, userName: d.cfg.userName, style: d.cfg.style,
-      ollama: { url: d.cfg.ollama.url, model: d.cfg.ollama.model }, embedModel: d.cfg.embedModel, visionModel: d.cfg.visionModel ?? "",
+      ollama: { url: d.cfg.ollama.url, model: d.cfg.ollama.model, think: d.cfg.ollama.think ?? false }, embedModel: d.cfg.embedModel, visionModel: d.cfg.visionModel ?? "",
       oracleModel: d.cfg.oracle.model,
       // Read where the Oracle runs: on a client, config.get is answered by the server.
       oracleAccount: await oracleAccount(d.cfg.oracle?.claude),
@@ -82,6 +82,14 @@ export function createAdmin(d) {
         // sends an emptied box as "". For anything else, null means the default.
         const optional = ["wakeWord", "interruptWord", "hotkey", "userName"].includes(path);
         if (optional && value === "") value = null;
+        // How hard replies think (1.20): off, on, or a level a model names (low … max). Taken up at once.
+        if (path === "ollama.think") {
+          if (!(value === null || typeof value === "boolean" || (typeof value === "string" && /^[a-z]{1,16}$/.test(value))))
+            throw new Error("ollama.think is false, true, or a level's name, such as low or high");
+          put(saved, path, value === null || value === false ? undefined : value);
+          d.cfg.ollama.think = value ?? false;
+          continue;
+        }
         put(saved, path, value === null && !optional ? undefined : value);
         if (d.LIVE.includes(path)) d.cfg[path] = path in saved ? saved[path] : d.defaults[path];
         else restart = true;
@@ -239,6 +247,9 @@ export function createAdmin(d) {
           const caps = r.ok ? (await r.json()).capabilities : null;
           if (Array.isArray(caps)) model.sees = caps.includes("vision");
         } catch { /* said nothing: not marked */ }
+        // How hard it can think (1.20): its levels, [] for none. Not given when the server would not say.
+        const levels = await d.thinkLevels(model.name, base);
+        if (levels.length || model.sees !== undefined) model.think = levels;
       }));
       return { chat: models.filter((model) => !embedding(model.name)), embedding: models.filter((model) => embedding(model.name)), vision: models.filter((model) => model.sees) };
     },

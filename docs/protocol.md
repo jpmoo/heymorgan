@@ -1,10 +1,20 @@
 # Morgan's client protocol
 
-**Version 1.19**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.20**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.20** (2026-12-06): **Thinking**, how hard a reply thinks: `ollama.think` in
+  `config.get` and `config.set` — `false` (the default), `true`, or a level a model
+  names (`low`, `medium`, `high`, `xhigh`, `max` for qwen4). Taken up at once,
+  on the brain only; devices are not started again. A level the chat model lacks
+  is sent as `true` where it has only on and off, else as `false`. `ollama.models`
+  gives each chat model `think`, the levels its server names (`[false, true]` for
+  one that only says it thinks, `[]` for one that cannot). Only replies think;
+  memory, sorting and distill stay at `false`. `distill` no longer asks for a
+  context of its own, which reloaded the model each time it and a conversation
+  took turns.
 - **1.19** (2026-12-02): `distill` takes `notes`, the user's own, taken during the
   meeting: read for what mattered and how names are spelled, not said again.
 - **1.18** (2026-12-02): `hear` takes `turns`: a stretch in which several people
@@ -372,7 +382,7 @@ and malformed JSON `{ ok: false, error: "admin wants JSON: { op, args }" }`.
 
 | Op | Args | Reply fields |
 |---|---|---|
-| `config.get` | — | `name, userName, style, ollama: { url, model }, embedModel, oracleModel, wakeWord, interruptWord, followUpSeconds, endSilenceMs, hotkey, sight, folders, knownVoicesOnly, voiceThreshold, similarFloor, timeZone` |
+| `config.get` | — | `name, userName, style, ollama: { url, model, think }, embedModel, oracleModel, wakeWord, interruptWord, followUpSeconds, endSilenceMs, hotkey, sight, folders, knownVoicesOnly, voiceThreshold, similarFloor, timeZone` |
 | `config.set` | `values`: `{ "path.to.key": value }` | `restart`: whether the daemon will restart to take the change up |
 
 `config.set` writes `config.json`. A key path may be dotted (`"ollama.url"`). A
@@ -478,7 +488,7 @@ restarts the daemon.
 
 | Op | Args | Reply fields |
 |---|---|---|
-| `ollama.models` | `url` (default the configured one) | `chat: [{ name, gb }]`, `embedding: [{ name, gb }]` |
+| `ollama.models` | `url` (default the configured one) | `chat: [{ name, gb, sees, think }]`, `embedding: [{ name, gb }]`, `vision: [{ name, gb }]` |
 | `oracle.account` | — | `loggedIn, email, plan`, and `error` if `claude` did not answer |
 | `mcp.list` | — | `servers: [{ name, target, allow, hasKey, connected, error, tools: [{ name, readOnly, mode, on }] }]`; `mode` is `allow`, `ask` or `off`, and `on` is `mode` not `off` |
 | `mcp.add` | `name`, and `url` (and `key`) or `command` | as `mcp.list` |

@@ -286,6 +286,7 @@ watchFile(configPath, { interval: 1000 }, () => {
   try {
     const saved = JSON.parse(readFileSync(configPath, "utf8"));
     for (const key of LIVE) cfg[key] = key in DEVICE ? DEVICE[key] : key in saved ? saved[key] : defaults[key];
+    cfg.ollama.think = saved.ollama?.think ?? defaults.ollama.think;
     if (cfg.timeZone) applyTimeZone(cfg.timeZone);
     else delete process.env.TZ;
     if (ROLE === "server") tellClients({ config: forClients(saved) });
@@ -1621,6 +1622,39 @@ async function sees(model) {
 }
 
 /**
+ * How hard a model may think, as the server says of it (protocol 1.20): `/api/show`'s `thinking.values`
+ * (qwen4: false, low … max; qwen3.6: false, true), else [false, true] for a model that only says it thinks,
+ * else [] for one that cannot. Asked once a model; an unreachable server is asked again next time.
+ */
+const thinkingLevels = new Map();
+async function thinkLevels(model, url = cfg.ollama.url) {
+  const key = `${url}\n${model}`;
+  if (thinkingLevels.has(key)) return thinkingLevels.get(key);
+  try {
+    const response = await fetch(`${url.replace(/\/+$/, "")}/api/show`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }), signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) return [];
+    const shown = await response.json();
+    const levels = Array.isArray(shown.thinking?.values) ? shown.thinking.values
+      : (shown.capabilities ?? []).includes("thinking") ? [false, true] : [];
+    thinkingLevels.set(key, levels);
+    return levels;
+  } catch { return []; }
+}
+
+/**
+ * What a reply is sent with: the Thinking setting where the chat model has that level; a level it lacks
+ * becomes on (true) where it only has on and off, else off. A model that cannot think is sent false, as always.
+ */
+async function replyThink() {
+  const want = cfg.ollama.think ?? false;
+  if (want === false) return false;
+  const levels = await thinkLevels(cfg.ollama.model);
+  if (levels.includes(want)) return want;
+  return levels.includes(true) ? true : false;
+}
+
+/**
  * A file's words described (protocol 1.7, `describe` with `text`): in two or
  * three sentences, what the file is and what it is about, naming the people,
  * places and projects in it — by the chat model. For Talaris, which shows it
@@ -1978,7 +2012,9 @@ async function distillAsk(content, schema) {
     signal: AbortSignal.timeout(300_000),
     body: JSON.stringify({
       model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive,
-      options: { temperature: 0.1, num_ctx: 32768 }, ...(schema ? { format: schema } : {}),
+      // No num_ctx of its own: Ollama keeps one copy of a model, and a size different from every other call's
+      // reloaded it (about 15 s for qwen4) each time distill and a conversation took turns.
+      options: { temperature: 0.1 }, ...(schema ? { format: schema } : {}),
       messages: [{ role: "user", content }],
     }),
   });
@@ -4062,7 +4098,8 @@ async function morgan(mine, onText) {
     body: JSON.stringify({
       model: cfg.ollama.model,
       stream: true,
-      think: cfg.ollama.think,
+      // The Thinking setting, as far as this model has it. Background work (memory, sorting, distill) stays at false.
+      think: await replyThink(),
       keep_alive: cfg.ollama.keepAlive,
       // With memory in front of it whole there is nothing for recall to fetch.
       // A device's own `where` is asked through `location`, which knows which device is asking and what to do if none can say.
@@ -5421,7 +5458,7 @@ async function voicesStatus() {
 }
 
 const admin = createAdmin({
-  cfg, defaults, LIVE, interruptWord,
+  cfg, defaults, LIVE, interruptWord, thinkLevels,
   topics, readTopic, writeTopic, topicPath, slug,
   documents, documentPath, pictures, picturePath,
   projectsOf, labelNotes, projectServer,
@@ -6060,8 +6097,12 @@ function mirror(config) {
   try { before = readFileSync(MIRROR, "utf8"); } catch { /* the first time */ }
   if (before === text) return;
   writeFileSync(MIRROR, text, { mode: 0o600 });
+  // Ollama's Thinking setting is the brain's alone (it answers the turns): a change to it starts no device again.
+  const same = (key) => key === "ollama"
+    ? JSON.stringify({ ...config.ollama, think: undefined }) === JSON.stringify({ ...user.ollama, think: undefined })
+    : JSON.stringify(config[key]) === JSON.stringify(user[key]);
   const fixed = [...new Set([...Object.keys(config), ...Object.keys(user)])]
-    .filter((key) => !LIVE.includes(key) && !(key in DEVICE) && !["mcpServers", "oracle", "listen"].includes(key) && JSON.stringify(config[key]) !== JSON.stringify(user[key]));
+    .filter((key) => !LIVE.includes(key) && !(key in DEVICE) && !["mcpServers", "oracle", "listen"].includes(key) && !same(key));
   if (configPath !== MIRROR || fixed.length) {
     console.error(`home: settings changed on the server (${fixed.join(", ") || "first mirror"}); starting again to take them up`);
     setTimeout(() => process.exit(0), 300);
