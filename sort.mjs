@@ -239,7 +239,8 @@ export async function checkDone({ url, model, keepAlive, name }, reply, record) 
         model, stream: false, think: false, keep_alive: keepAlive, options: { temperature: 0 }, format: DONE_SCHEMA,
         messages: [
           { role: "system", content: doneInstructions(name) },
-          { role: "user", content: `What was done in this turn:\n${record || "Nothing: no tool was called."}\n\nThe reply:\n${reply}` },
+          // Today, said: without it a task due 2026-12-06 was held "not today" on that very day, and the reply sent back.
+          { role: "user", content: `Today is ${new Date().toLocaleDateString("en-CA")}, ${new Date().toLocaleDateString("en-US", { weekday: "long" })}.\n\nWhat was done in this turn:\n${record || "Nothing: no tool was called."}\n\nThe reply:\n${reply}` },
         ],
       }),
     });

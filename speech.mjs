@@ -32,6 +32,29 @@ const PIPER = join(SHARE, "piper", "piper");
 const KOKORO = join(SHARE, "kokoro-multi-lang-v1_0");
 const TITANET = join(SHARE, "speaker", "nemo_en_titanet_small.onnx");
 const KOKORO_RATE = 24000;
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+// Written for the eye, said for the ear: a date as 2026-12-06 was read out as "two thousand six…". Dates become
+// "December 6th" (with the year only when it is not this one). Done here, where every voice is made, so every
+// device, the web and a preview say the same.
+export function sayable(text, now = new Date()) {
+  return String(text).replace(/\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?\b/g,
+    (whole, year, month, day, hour, minute, zone) => {
+      // A time given against UTC or an offset is said as the clock here reads it.
+      const at = zone ? new Date(whole) : null;
+      if (at && !Number.isNaN(at.getTime())) {
+        [year, month, day, hour, minute] = [at.getFullYear(), at.getMonth() + 1, at.getDate(), at.getHours(), at.getMinutes()]
+          .map((n, i) => String(n).padStart(i ? 2 : 4, "0"));
+      }
+      const m = Number(month), d = Number(day);
+      if (m < 1 || m > 12 || d < 1 || d > 31) return whole;
+      const date = `${MONTHS[m - 1]} ${ordinal(d)}${Number(year) === now.getFullYear() ? "" : `, ${year}`}`;
+      if (hour === undefined) return date;
+      const h = Number(hour);
+      return `${date} at ${h % 12 || 12}${minute === "00" ? "" : `:${minute}`} ${h < 12 ? "AM" : "PM"}`;
+    });
+}
 export const KOKORO_VOICES = ("af_alloy,af_aoede,af_bella,af_heart,af_jessica,af_kore,af_nicole,af_nova,af_river,af_sarah,af_sky,"
   + "am_adam,am_echo,am_eric,am_fenrir,am_liam,am_michael,am_onyx,am_puck,am_santa,bf_alice,bf_emma,bf_isabella,bf_lily,"
   + "bm_daniel,bm_fable,bm_george,bm_lewis").split(",");
@@ -142,6 +165,7 @@ export function createSpeech(cfg, { socket = join(RUNTIME, "heymorgan-tts.sock")
 
     // One sentence. Another engine or voice than the one kept loaded (a preview) is made once, more slowly.
     async synthesize(text, { engine, voice } = {}) {
+      text = sayable(text);
       // Kokoro still loading (just started, or its voice just changed): waited for, rather than answered in another voice.
       for (let waited = 0; engine === undefined && helper && !kokoroUp && waited < 20_000; waited += 100) await new Promise((done) => setTimeout(done, 100));
       engine ??= kokoroUp ? "kokoro" : "piper";

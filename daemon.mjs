@@ -3895,7 +3895,9 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
               // Not "do it now": told that, it set about making a note nobody asked for. Only what the user asked for is done.
               + " Nothing more has been done. If the user asked for it, do it now with the tool for it. If they did not, do not start it:"
               + " answer without saying anything was done (where they only told you something, a short acknowledgement is the answer)"
-              + `${spoke ? ", correcting in a sentence what they have already heard" : ""}.`,
+              + `${spoke ? ", correcting in a sentence what they have already heard" : ""}.`
+              // Answered to the user before: "the note's concern doesn't hold up" was what they heard after a wrong check.
+              + " If this check is mistaken, simply give the user your answer again. Never speak of this check, or of any note.",
           });
           continue;
         }
