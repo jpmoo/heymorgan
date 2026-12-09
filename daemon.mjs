@@ -1961,15 +1961,16 @@ async function reviseMeeting(request) {
     + `\nTodos (key, text, who, kept): ${todos.map((t) => `\n- ${JSON.stringify(t)}`).join("") || "none"}`
     + `\nVoices (each label, where heard — "mic" is the room, on the user's microphone; "call" is over a call — minutes, who it is now, a few of its words): `
     + speakers.map((s) => `\n- ${s.label} · ${s.channel} · ${s.minutes} min · ${s.is || "not known"} · "${s.sample}"`).join("")
-    + (draft.room ? `\nPeople in the room, as set: ${Number(draft.room)}.` : "")
+    + (draft.room ? `\nDifferent people who spoke, as set: ${Number(draft.room)}.` : "")
     + (people.length ? `\nPeople the user knows: ${people.join(", ")}.` : "")
     + `\n\nThe meeting's words, each line numbered, by voice label:\n${said || "(none kept)"}`
     + `\n\nThe user says: "${String(request.instruction ?? "").slice(0, 2000)}"`
     + "\n\nAnswer:"
     + "\nreply: one or two short sentences to the user on what you changed, or why you could not. No quotes from the meeting."
     + "\ntitle: a new title only if the user asks for one, else \"\"."
-    + "\nroom: how many different people spoke on the microphone, only if the user says who or how many were there (one person's voice is"
-    + " often heard as several voices); count only those in the room, not on the call. 0 to leave it as it is."
+    + "\nroom: how many different people spoke in the whole meeting, in the room and on the call together, only if the user says who or how"
+    + " many were there (one person's voice is often heard as several voices; Talaris puts the most alike together, never a room voice with a"
+    + " call voice). 0 to leave it as it is."
     + "\nspeakers: only voices whose person changes, by label: person is \"You\" for the user, a name (as the user knows them where it is one"
     + " of theirs, else as the user said it), or \"\" for not known. Several call voices may be one person: name each. Where the user names who"
     + " was there, every voice that took part in the meeting is one of them: name each by what it said and how long (one person is"
