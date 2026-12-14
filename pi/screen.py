@@ -155,7 +155,13 @@ def eyes_crossed(p: Picture) -> None:
             p.dot(e + i, 7 - i)
 
 
-def smile(p: Picture) -> None:
+def smile(p: Picture, depth: int = 1) -> None:
+    """0, a shallow smile; 1, a smile; 2, a broad grin, open."""
+    if depth <= 0:
+        p.dot(9, 15)
+        p.dot(22, 15)
+        p.row(10, 21, 16)
+        return
     p.dot(7, 14)
     p.dot(24, 14)
     p.dot(8, 15)
@@ -163,6 +169,10 @@ def smile(p: Picture) -> None:
     p.row(9, 10, 16)
     p.row(21, 22, 16)
     p.row(11, 20, 17)
+    if depth >= 2:
+        p.dot(6, 13)
+        p.dot(25, 13)
+        p.row(8, 23, 14)
 
 
 def mouth_open(p: Picture, h: int) -> None:
@@ -431,6 +441,9 @@ class Screens:
         self.chosen_at = time.monotonic()
         self.next_blink = time.monotonic() + random.uniform(2, 6)
         self.next_glance = time.monotonic() + random.uniform(8, 16)
+        self.again = False  # a second blink to follow this one
+        self.depth = 1  # how deep the smile is, and when it may change
+        self.next_smile = time.monotonic() + random.uniform(3, 8)
 
     def choose(self, n: int) -> None:
         """A button: that screen, and Morgan muted on 2 and only on 2."""
@@ -463,7 +476,9 @@ class Screens:
         p = Picture(10, 1)
         if state == "idle":
             if now >= self.next_blink + 0.15:
-                self.next_blink = now + random.uniform(2.5, 7)
+                # Now and then two blinks together.
+                self.again = not self.again and random.random() < 0.2
+                self.next_blink = now + (0.25 if self.again else random.uniform(2.5, 7))
             if now >= self.next_glance + 1.2:
                 self.next_glance = now + random.uniform(8, 18)
             glance = (1 if int(self.next_glance) % 2 else -1) if now >= self.next_glance else 0
@@ -471,7 +486,11 @@ class Screens:
                 eyes_shut(p)
             else:
                 eyes_open(p, dx=glance)
-            smile(p)
+            # The smile deepens and eases by itself, a step at a time.
+            if now >= self.next_smile:
+                self.depth = max(0, min(2, self.depth + random.choice((-1, 1))))
+                self.next_smile = now + random.uniform(3, 9)
+            smile(p, self.depth)
         elif state == "listening":
             eyes_open(p, tall=5)
             mouth_small(p)
