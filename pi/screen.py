@@ -271,7 +271,7 @@ def meter(p: Picture, level: float) -> None:
 EMO = {
     "eyes": FONT[":"], "blink": [0x00, 0x00, 0x36, 0x00, 0x00], "wink": FONT[";"], "shut": [0x00, 0x00, 0x7F, 0x00, 0x00],
     "crossed": FONT["X"],
-    "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
+    "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "frown0": [0x00, 0x1C, 0x22, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
     "flat": [0x1C, 0x00, 0x00, 0x00, 0x00], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
 }
 SMILES = ("smile0", "smile1", "grin")
@@ -309,9 +309,9 @@ def sleeping_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
 
 
 def cross_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
-    """Narrowed and scowling: each eye a slant, lower towards the other."""
-    p.sprite(x + 2, y + 3, ["##  ", "####", "  ##"])
-    p.sprite(x + 8, y + 3, ["  ##", "####", "##  "])
+    """Narrowed: each eye a flat bar, as wide as an open eye and half as tall."""
+    p.box(x + 2, y + 3, 4, 2)
+    p.box(x + 8, y + 3, 4, 2)
 
 
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
@@ -790,7 +790,8 @@ class Screens:
         if now < self.surprised_until:
             # Tapped: cross with you, for a moment.
             cross_eyes(p)
-            emoticon(p, None, "frown")
+            # Her gentle smile, upside down.
+            emoticon(p, None, "frown0")
             return p
         waking = now - self.waking_since
         if waking < 1.5:
