@@ -272,7 +272,7 @@ EMO = {
     "eyes": FONT[":"], "blink": [0x00, 0x00, 0x36, 0x00, 0x00], "wink": FONT[";"], "shut": [0x00, 0x00, 0x7F, 0x00, 0x00],
     "crossed": FONT["X"],
     "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
-    "tongue": FONT["P"], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
+    "tongue": FONT["P"], "flat": [0x1C, 0x00, 0x00, 0x00, 0x00], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
 }
 SMILES = ("smile0", "smile1", "grin")
 
@@ -807,7 +807,8 @@ class Screens:
             else:
                 emoticon(p, "blink" if blinking else "eyes", SMILES[self.depth])
         elif state == "listening":
-            emoticon(p, "blink" if blinking else "eyes", "o")
+            # Listening: her mouth shut, a short straight line.
+            emoticon(p, "blink" if blinking else "eyes", "flat")
             meter(p, self.m.loud("user", 0.5) or 0.0)
         elif state in ("thinking", "transcribing", "consulting"):
             # Eyes up and aside, towards her thoughts; a mouth gone to one side; bubbles rising, one by one.
