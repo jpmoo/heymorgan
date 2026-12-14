@@ -272,7 +272,7 @@ EMO = {
     "eyes": FONT[":"], "blink": [0x00, 0x00, 0x36, 0x00, 0x00], "wink": FONT[";"], "shut": [0x00, 0x00, 0x7F, 0x00, 0x00],
     "crossed": FONT["X"],
     "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
-    "tongue": [0x3E, 0x1C, 0x08, 0x00, 0x00], "flat": [0x1C, 0x00, 0x00, 0x00, 0x00], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
+    "flat": [0x1C, 0x00, 0x00, 0x00, 0x00], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
 }
 SMILES = ("smile0", "smile1", "grin")
 
@@ -308,9 +308,10 @@ def sleeping_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
         p.sprite(left, y + 3, ["#   #", "## ##", " ### "])
 
 
-def tongue(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
-    """Her tongue out: a straight mouth, and from its middle a rounded tongue with a groove down it."""
-    p.sprite(x + 3, y + 10, ["########", "########", " #    # ", " #    # ", " # ## # ", "  ####  "])
+def cross_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
+    """Narrowed and scowling: each eye a slant, lower towards the other."""
+    p.sprite(x + 2, y + 3, ["##  ", "####", "  ##"])
+    p.sprite(x + 8, y + 3, ["  ##", "####", "##  "])
 
 
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
@@ -648,7 +649,7 @@ class Screens:
 
     def choose(self, n: int) -> None:
         """A button, or a tap on its screen: that screen, and Morgan asleep on 2 and only on 2. Its own button again (a
-        tap): on 1 a surprised face for a moment, on 2 her face again (awake), on 3 the five days or now again, on 4
+        tap): on 1 a cross face for a moment, on 2 her face again (awake), on 3 the five days or now again, on 4
         the next color."""
         again = n == self.shown
         if again and n == self.MUTED:
@@ -787,9 +788,9 @@ class Screens:
         """Her face as an old emoticon: ":)" and its kin, blinking."""
         p = Picture(10, 1)
         if now < self.surprised_until:
-            # Tapped: her tongue out at you.
-            emoticon(p, "eyes", None)
-            tongue(p)
+            # Tapped: cross with you, for a moment.
+            cross_eyes(p)
+            emoticon(p, None, "frown")
             return p
         waking = now - self.waking_since
         if waking < 1.5:
