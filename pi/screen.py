@@ -53,9 +53,42 @@ def rgb565(r: int, g: int, b: int) -> bytes:
 
 
 BLACK = rgb565(0, 0, 0)
-# Lit, and its scanline a little dimmer; dimmed the same, darker.
-GREEN = (rgb565(0x33, 0xFF, 0x33), rgb565(0x22, 0xB8, 0x22))
-DIM = (rgb565(0x12, 0x70, 0x12), rgb565(0x0C, 0x50, 0x0C))
+
+# The phosphors a terminal came in, in the order button 4 goes through them on the status screen.
+COLORS = {"amber": (0xFF, 0xB0, 0x00), "pink": (0xFF, 0x6E, 0xC7), "green": (0x33, 0xFF, 0x33),
+          "white": (0xF0, 0xF0, 0xF0), "blue": (0x40, 0xA0, 0xFF)}
+ORDER = list(COLORS)
+
+
+def shades(name: str, dim: bool) -> tuple[bytes, bytes]:
+    """A color lit, and its scanline a little darker; dimmed (muted, offline), both darker still."""
+    r, g, b = COLORS.get(name, COLORS["green"])
+    k = 0.42 if dim else 1.0
+    return (rgb565(int(r * k), int(g * k), int(b * k)), rgb565(int(r * k * 0.72), int(g * k * 0.72), int(b * k * 0.72)))
+
+
+CHOSEN = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "heymorgan", "screen-color")
+
+
+def chosen_color() -> str:
+    """The color last chosen with button 4; else screen.env's COLOR; else green."""
+    try:
+        c = open(CHOSEN, encoding="utf-8").read().strip()
+        if c in COLORS:
+            return c
+    except OSError:
+        pass
+    c = settings().get("COLOR", "").lower()
+    return c if c in COLORS else "green"
+
+
+def keep_color(name: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(CHOSEN), exist_ok=True)
+        with open(CHOSEN, "w", encoding="utf-8") as f:
+            f.write(name + "\n")
+    except OSError:
+        pass
 
 # ---------------------------------------------------------------- a picture, in blocks
 
@@ -65,6 +98,7 @@ class Picture:
 
     def __init__(self, cell: int, gap: int, dim: bool = False) -> None:
         self.cell, self.gap, self.dim = cell, gap, dim
+        self.color = "green"
         self.cols, self.rows = W // cell, H // cell
         self.on: set[tuple[int, int]] = set()
 
@@ -238,6 +272,7 @@ class Morgan:
         self.config: dict = {}
         self.status_at = 0.0
         self.woke = 0.0  # when the wake word was last heard
+        self.ask_now = threading.Event()  # the status wanted now: the screen was opened
 
     def set_state(self, s: str) -> None:
         with self.lock:
@@ -275,7 +310,8 @@ def ask(path: str, line: str, timeout: float = 20) -> dict:
 
 
 def keep_status(m: Morgan, path: str) -> None:
-    """Morgan's status, her settings and the Oracle's account, asked again every half minute."""
+    """Morgan's status, her settings and the Oracle's account: asked every half minute, every five seconds while she
+    does not answer, and at once when the status screen is opened."""
     while True:
         try:
             st = ask(path, "status")
@@ -284,10 +320,14 @@ def keep_status(m: Morgan, path: str) -> None:
             with m.lock:
                 m.status, m.config, m.status_at = st, cfg, time.time()
                 m.account = acct.get("email") or cfg.get("oracleAccount") or ("signed in" if acct.get("loggedIn") else "not signed in")
+            wait = 30
         except (OSError, ValueError):
+            # Not answering yet (Morgan just started, and this with her) or gone a moment: asked again soon.
             with m.lock:
                 m.status = {}
-        time.sleep(30)
+            wait = 5
+        m.ask_now.wait(wait)
+        m.ask_now.clear()
 
 
 def read_states(m: Morgan) -> None:
@@ -335,6 +375,7 @@ def settings() -> dict[str, str]:
                                or "lat, lon"; not set, Morgan's own `home`
         UNITS=f                f or c; not set, Morgan's `weatherUnits`, else °F in the United States' time zones
         PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
+        COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
     """
     out: dict[str, str] = {}
     try:
@@ -481,9 +522,16 @@ class Screens:
         self.again = False  # a second blink to follow this one
         self.depth = 1  # how deep the smile is, and when it may change
         self.next_smile = time.monotonic() + random.uniform(3, 8)
+        self.color = chosen_color()
 
     def choose(self, n: int) -> None:
-        """A button: that screen, and Morgan muted on 2 and only on 2."""
+        """A button: that screen, and Morgan muted on 2 and only on 2. Button 4 again on the status: the next color."""
+        if n == self.STATUS and self.shown == self.STATUS:
+            self.color = ORDER[(ORDER.index(self.color) + 1) % len(ORDER)] if self.color in ORDER else ORDER[0]
+            keep_color(self.color)
+        elif n == self.STATUS:
+            # Asked afresh as it is opened, not up to half a minute old.
+            self.m.ask_now.set()
         self.shown, self.chosen_at = n, time.monotonic()
         with self.m.lock:
             muted = self.m.muted
@@ -491,6 +539,11 @@ class Screens:
             self.say("hold")
 
     def draw(self, now: float) -> Picture:
+        p = self.picture(now)
+        p.color = self.color
+        return p
+
+    def picture(self, now: float) -> Picture:
         with self.m.lock:
             state, since, muted, woke = self.m.state, self.m.since, self.m.muted, self.m.woke
         # Woken on the weather or the status: her face again, for the conversation.
@@ -600,7 +653,10 @@ class Screens:
         p.text(4, 3, "STATUS")
         p.text(160 - 4 - 6 * 8, 3, time.strftime("%I:%M %p").lstrip("0").rjust(8))
         p.row(0, 159, 12)
-        linked = bool(st) and state != "offline"
+        if not st:
+            p.centered(50, "Asking Morgan...")
+            return p
+        linked = state != "offline"
         lines = [
             ("Server", str(st.get("server") or "?").split(":")[0].removesuffix(".local") + (" OK" if linked else " DOWN")),
             ("Device", f"{st.get('device', '?')}, {st.get('state', state)}"),
@@ -676,13 +732,13 @@ class Panel:
         self.fb.write(BLACK * (W * H))
 
     def show(self, p: Picture) -> None:
-        lit, scan = DIM if p.dim else GREEN
+        lit, scan = shades(p.color, p.dim)
         c, gap = p.cell, p.gap
         span = c - gap
         dark = BLACK * W
         for y in range(p.rows):
             cells = [(x, y) in p.on for x in range(p.cols)]
-            key = bytes(cells) + bytes([c, p.dim])
+            key = bytes(cells) + bytes([c, p.dim, ORDER.index(p.color) if p.color in ORDER else 0])
             if self.shown.get(y) == key:
                 continue
             self.shown[y] = key
