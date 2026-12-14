@@ -2006,6 +2006,66 @@ async function reviseMeeting(request) {
     } : {}),
   };
 }
+// A meeting while it goes on (`meeting`, 1.21), for the panel beside the user's notes. `follow`: the running notes by
+// section, brought up to date with what was said since, what is worth saying to the user now, and which agenda items
+// have come up. `ask`: the user's question answered from the notes so far and the last few minutes. Never a quote:
+// who said what is paraphrased, so nothing like a transcript reaches the panel.
+const MEETING_WORDS = 24_000;
+async function followMeeting(request) {
+  const op = request.op === "ask" ? "ask" : "follow";
+  const list = (v, n = 60) => (Array.isArray(v) ? v : []).slice(0, n);
+  const lines = list(request.lines, 4000).map((l) => `${String(l?.who ?? "Someone").slice(0, 60)}: ${String(l?.text ?? "").trim()}`).filter((l) => !l.endsWith(": "));
+  // Only the latest of a long stretch: the notes so far stand for the rest.
+  let said = lines.join("\n");
+  if (said.length > MEETING_WORDS) said = `…${said.slice(-MEETING_WORDS)}`;
+  const sections = list(request.sections, 30).map((s) => ({ title: String(s?.title ?? "").slice(0, 120), points: list(s?.points, 30).map((p) => String(p).slice(0, 400)) }));
+  const agenda = list(request.agenda, 40).map((x) => String(x).slice(0, 140));
+  const who = cfg.userName || "the user";
+  const context = `You are helping ${who} during a meeting that is going on now. ${who} takes their own notes; you keep running notes beside them.`
+    + (request.title ? ` The meeting: "${String(request.title).slice(0, 200)}".` : "")
+    + (agenda.length ? `\nThe agenda: ${agenda.map((x) => JSON.stringify(x)).join(", ")}.` : "")
+    + (Array.isArray(request.people) && request.people.length ? `\nPeople who may be there or mentioned: ${list(request.people, 80).map(String).join(", ")}.` : "")
+    + "\nThe words were heard by a machine: names and terms may be wrong, and voices are labeled \"Voice 3\" until named: call a voice by its label, as given, never \"someone\"."
+    + "\nNEVER quote anyone. Say who said what only in your own words (\"Tina offered Central for February\"), never their words or anything like a transcript."
+    + (request.notes ? `\n\n${who}'s own notes so far (theirs; do not repeat them back):\n${String(request.notes).slice(0, 8000)}` : "")
+    + (sections.length ? `\n\nYour running notes so far:\n${sections.map((s) => `## ${s.title}\n${s.points.map((p) => `- ${p}`).join("\n")}`).join("\n")}` : "\n\nYour running notes so far: none yet.");
+  if (op === "ask") {
+    const question = String(request.question ?? "").trim().slice(0, 1000);
+    if (!question) throw new Error("nothing was asked");
+    const asked = list(request.asked, 6).map((a) => `${who}: ${String(a?.q ?? "")}\nYou: ${String(a?.a ?? "")}`).join("\n");
+    const answer = await distillAsk(`${context}${asked ? `\n\nEarlier in this meeting ${who} asked you:\n${asked}` : ""}`
+      + `\n\nThe last few minutes, as heard:\n${said || "(nothing heard yet)"}`
+      + `\n\n${who} asks you now: "${question}"\nAnswer in one to three short plain sentences, from what was heard and your notes. If it has not come up, say so. Never quote.`,
+      { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] });
+    return { answer: String(JSON.parse(answer).answer ?? "").trim() };
+  }
+  const schema = {
+    type: "object",
+    properties: {
+      sections: { type: "array", items: { type: "object", properties: { title: { type: "string" }, points: { type: "array", items: { type: "string" } } }, required: ["title", "points"] } },
+      remarks: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: ["topic", "hanging", "decided", "task"] }, text: { type: "string" } }, required: ["kind", "text"] } },
+      covered: { type: "array", items: { type: "string" } },
+    },
+    required: ["sections", "remarks", "covered"],
+  };
+  const answer = await distillAsk(`${context}`
+    + `\n\nSaid since you last wrote your notes:\n${said || "(nothing)"}`
+    + "\n\nAnswer with:"
+    + "\nsections: your running notes, whole, brought up to date: the meeting by subject, in the order they came up"
+    + (agenda.length ? " (titled as the agenda item where it is one)" : "")
+    + ", each a few short points in your own words — what was said and where it was left. Keep what was there; add and amend. Leave out small talk."
+    + "\nremarks: only what is worth interrupting for, usually none: \"topic\" when the meeting has just moved to a new subject (name it);"
+    + " \"hanging\" when something was raised and left without an answer or an owner; \"decided\" when something was just settled; \"task\" when someone just took something on."
+    + " One short sentence each, never a quote. Never repeat what your notes already said."
+    + `\ncovered: the agenda items that have come up so far, each exactly as the agenda has it; [] if none${agenda.length ? "" : " (there is no agenda)"}.`,
+    schema);
+  const got = JSON.parse(answer);
+  return {
+    sections: list(got.sections, 30).map((s) => ({ title: String(s?.title ?? "").trim(), points: list(s?.points, 30).map((p) => String(p).trim()).filter(Boolean) })).filter((s) => s.title && s.points.length),
+    remarks: list(got.remarks, 6).map((r) => ({ kind: ["topic", "hanging", "decided", "task"].includes(r?.kind) ? r.kind : "topic", text: String(r?.text ?? "").trim() })).filter((r) => r.text),
+    covered: list(got.covered, 40).map(String).filter((x) => agenda.includes(x)),
+  };
+}
 async function distillAsk(content, schema) {
   const response = await fetch(`${cfg.ollama.url}/api/chat`, {
     method: "POST",
@@ -5368,6 +5428,15 @@ function handle(line, socket) {
       distillMeeting(lines, request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
       return;
     }
+    case "meeting": {
+      // A meeting while it goes on (1.21): { op: "follow" | "ask", lines: [{ who, text }], sections?, agenda?, title?, people?,
+      // notes?, question?, asked? } in; follow: { ok, sections: [{ title, points }], remarks: [{ kind, text }], covered }, ask:
+      // { ok, answer } out. Nothing said, kept, remembered or recorded; never a quote.
+      let request;
+      try { request = JSON.parse(rest.join(" ")); } catch { return reply({ ok: false, error: "meeting wants JSON: { op, lines, … }" }); }
+      followMeeting(request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
+      return;
+    }
     case "revise": {
       // A meeting's draft revised at the user's word (1.16): { instruction, draft: { title, summary, outcome, decisions, todos:
       // [{ key, text, who, keep }], speakers: [{ label, channel, seconds, is, sample }], room? }, lines?: [{ n, who, text }], people? }
@@ -6215,7 +6284,7 @@ async function clientCommand(command, rest, line, reply) {
   // Settings may set the server working for a while (a tidying of memory): it is given longer.
   // A project's turn may look things up and think twice (its reply, then where it stands): given longer too.
   // A meeting read by the brain's model (distill, revise) takes as long as the brain gives it.
-  const answer = await remote(line, command === "admin" || command === "distill" || command === "revise" ? 300_000 : command === "project" ? 200_000 : 45_000);
+  const answer = await remote(line, command === "admin" || command === "distill" || command === "revise" ? 300_000 : command === "meeting" ? 120_000 : command === "project" ? 200_000 : 45_000);
   // A saved picture to look at in settings: put where this machine can show it.
   if (command === "admin" && /"op"\s*:\s*"memory\.picture\.view"/.test(line) && answer?.ok && answer.data) {
     const file = join(RUNTIME, `heymorgan-view-${Date.now()}.jpg`);
