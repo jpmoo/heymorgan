@@ -314,6 +314,19 @@ def cross_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     p.box(x + 8, y + 3, 4, 2)
 
 
+WAVE_SMALL = [" #", "# ", "# ", " #"]
+WAVE_BIG = [" #", "# ", "# ", "# ", "# ", " #"]
+
+
+def waves(p: Picture, n: int, y: int = FACE_TOP) -> None:
+    """Sound coming in, at both sides of her eyes: `n` arcs a side, 1 or 2."""
+    p.sprite(7, y + 3, WAVE_SMALL)
+    p.sprite(23, y + 3, [r[::-1] for r in WAVE_SMALL])
+    if n >= 2:
+        p.sprite(4, y + 2, WAVE_BIG)
+        p.sprite(26, y + 2, [r[::-1] for r in WAVE_BIG])
+
+
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """A small round mouth, asleep."""
     p.sprite(x + 5, y + 11, [" ## ", "#  #", "#  #", " ## "])
@@ -823,9 +836,9 @@ class Screens:
             else:
                 emoticon(p, "blink" if blinking else "eyes", SMILES[min(1, self.depth)], dx=look)
         elif state == "listening":
-            # Listening: her mouth shut, a short straight line.
-            emoticon(p, "blink" if blinking else "eyes", "flat")
-            meter(p, self.m.loud("user", 0.5) or 0.0)
+            # Listening: her gentle smile, and sound coming in at her sides — the outer waves too as you speak up.
+            emoticon(p, "blink" if blinking else "eyes", "smile0")
+            waves(p, 2 if (self.m.loud("user", 0.5) or 0.0) > 0.25 else 1)
         elif state in ("thinking", "transcribing", "consulting"):
             # Eyes up and aside, towards her thoughts; a mouth gone to one side; bubbles rising, one by one.
             quick = state == "consulting"
