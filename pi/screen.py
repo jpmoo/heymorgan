@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 Jeff Moore
+"""Morgan on a small screen with four buttons beside it (Argon's POD: 320x240), in phosphor green on black.
+
+A `lights` helper (daemon.mjs, startLights), as lights.py is: Morgan starts it, keeps it running, and tells it its
+state, one word a line on stdin (idle, listening, transcribing, thinking, consulting, speaking, muted, offline). It
+answers "hold" on stdout to mute Morgan's microphone or unmute it. It watches Morgan's socket too, for how loud Morgan
+is speaking (`level`, protocol §3), so the mouth moves with the voice.
+
+The buttons choose the screen:
+
+    1  Morgan   her face, listening. Idle, a smile that blinks and glances; listening, eyes wide and your loudness
+                beneath; thinking, eyes looking about and an antenna sending (quicker when she consults the Oracle);
+                speaking, happy eyes and a mouth as open as her voice is loud.
+    2  Muted    her eyes closed, dozing: the microphone is off while this is shown, and only while it is.
+    3  Weather  where Morgan's `home` setting says, from Open-Meteo, every quarter hour.
+    4  Status   her link to the server, her models, the Claude account the Oracle uses, and the Dot itself.
+
+On 3 or 4 she still listens; "Hey Morgan" brings her face back. Away from the server, her face shows it with
+crossed-out eyes, and the status says so.
+
+It draws straight on the framebuffer (fbtft, RGB565) and writes only the rows that changed: the panel's SPI link manages
+about 13 whole frames a second. Needs nothing beyond Python and python3-libgpiod. The text console must be kept off the
+panel (`fbcon=map:9` in cmdline.txt), or its cursor draws over the screen.
+
+    heymorgan device lights "python3 /home/jpmoo/heymorgan/pi/screen.py"
+    python3 pi/screen.py --demo            # every face in turn, without Morgan
+    python3 pi/screen.py --show weather    # one screen, without Morgan
+    python3 pi/screen.py --buttons         # say which pin each press is on
+"""
+
+import argparse
+import json
+import math
+import os
+import random
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+W, H = 320, 240
+
+
+def rgb565(r: int, g: int, b: int) -> bytes:
+    return struct.pack("<H", ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3))
+
+
+BLACK = rgb565(0, 0, 0)
+# Lit, and its scanline a little dimmer; dimmed the same, darker.
+GREEN = (rgb565(0x33, 0xFF, 0x33), rgb565(0x22, 0xB8, 0x22))
+DIM = (rgb565(0x12, 0x70, 0x12), rgb565(0x0C, 0x50, 0x0C))
+
+# ---------------------------------------------------------------- a picture, in blocks
+
+
+class Picture:
+    """Lit blocks on a grid: `cell` pixels each (10 for the face, 2 for text), with a dark gap of `gap` pixels."""
+
+    def __init__(self, cell: int, gap: int, dim: bool = False) -> None:
+        self.cell, self.gap, self.dim = cell, gap, dim
+        self.cols, self.rows = W // cell, H // cell
+        self.on: set[tuple[int, int]] = set()
+
+    def dot(self, x: int, y: int) -> None:
+        if 0 <= x < self.cols and 0 <= y < self.rows:
+            self.on.add((x, y))
+
+    def box(self, x: int, y: int, w: int, h: int) -> None:
+        for i in range(w):
+            for j in range(h):
+                self.dot(x + i, y + j)
+
+    def row(self, x0: int, x1: int, y: int) -> None:
+        for x in range(x0, x1 + 1):
+            self.dot(x, y)
+
+    def text(self, x: int, y: int, s: str, scale: int = 1) -> int:
+        """Words in the 5x7 font at (x, y), each dot `scale` blocks; answers where they end."""
+        for ch in s:
+            cols = FONT.get(ch, FONT["?"])
+            for i, bits in enumerate(cols):
+                for j in range(7):
+                    if bits >> j & 1:
+                        self.box(x + i * scale, y + j * scale, scale, scale)
+            x += 6 * scale
+        return x
+
+    def centered(self, y: int, s: str, scale: int = 1) -> None:
+        self.text((self.cols - (6 * len(s) - 1) * scale) // 2, y, s, scale)
+
+    def sprite(self, x: int, y: int, art: list[str], scale: int = 1) -> None:
+        for j, line in enumerate(art):
+            for i, c in enumerate(line):
+                if c != " ":
+                    self.box(x + i * scale, y + j * scale, scale, scale)
+
+
+# The classic 5x7 dot-matrix font, a column a byte, its low bit at the top.
+_FONT = """\
+ 0000000000 !00005F0000 "0007000700 #147F147F14 $242A7F2A12 %2313086462 &3649552250 '0005030000 (001C224100
+ )0041221C00 *082A1C2A08 +08083E0808 ,0050300000 -0808080808 .0060600000 /2010080402 03E5149453E 100427F4000
+ 24261514946 32141454B31 41814127F10 52745454539 63C4A494930 70171090503 83649494936 90649492916 :0036360000
+ ;0056360000 <0008142241 =1414141414 >4122140800 ?0201510906 @3249794132 A7E1111117E B7F49494936 C3E41414122
+ D7F4141221C E7F49494941 F7F09090101 G3E41415132 H7F0808087F I00417F4100 J2040413F01 K7F08142241 L7F40404040
+ M7F0204027F N7F0408107F O3E4141413E P7F09090906 Q3E4151215E R7F09192946 S4649494931 T01017F0101 U3F4040403F
+ V1F2040201F W7F2018207F X6314081463 Y0304780403 Z6151494543 [00007F4141 \\0204081020 ]41417F0000 ^0402010204
+ _4040404040 `0001020400 a2054545478 b7F48444438 c3844444420 d384444487F e3854545418 f087E090102 g081454543C
+ h7F08040478 i00447D4000 j2040443D00 k007F102844 l00417F4000 m7C04180478 n7C08040478 o3844444438 p7C14141408
+ q081414187C r7C08040408 s4854545420 t043F444020 u3C4040207C v1C2040201C w3C4030403C x4428102844 y0C5050503C
+ z4464544C44 {0008364100 |00007F0000 }0041360800 ~1008081008 °0609090600"""
+FONT = {tok[0]: [int(tok[1 + 2 * i:3 + 2 * i], 16) for i in range(5)] for tok in _FONT.replace("\\\\", "\\").split()}
+FONT[" "] = [0, 0, 0, 0, 0]
+
+# ---------------------------------------------------------------- her face (10-pixel blocks: 32 by 24)
+
+EYES = (10, 21)  # the centers of the eyes, by column
+
+
+def eyes_open(p: Picture, dx: int = 0, dy: int = 0, tall: int = 4) -> None:
+    for e in EYES:
+        p.box(e - 1 + dx, 6 - (tall - 4) + dy, 3, tall)
+
+
+def eyes_shut(p: Picture) -> None:
+    for e in EYES:
+        p.row(e - 1, e + 1, 9)
+
+
+def eyes_asleep(p: Picture) -> None:
+    for e in EYES:
+        p.dot(e - 2, 8)
+        p.row(e - 1, e + 1, 9)
+        p.dot(e + 2, 8)
+
+
+def eyes_happy(p: Picture) -> None:
+    for e in EYES:
+        p.dot(e, 6)
+        p.dot(e - 1, 7)
+        p.dot(e + 1, 7)
+        p.dot(e - 2, 8)
+        p.dot(e + 2, 8)
+
+
+def eyes_crossed(p: Picture) -> None:
+    for e in EYES:
+        for i in range(-1, 2):
+            p.dot(e + i, 7 + i)
+            p.dot(e + i, 7 - i)
+
+
+def smile(p: Picture) -> None:
+    p.dot(7, 14)
+    p.dot(24, 14)
+    p.dot(8, 15)
+    p.dot(23, 15)
+    p.row(9, 10, 16)
+    p.row(21, 22, 16)
+    p.row(11, 20, 17)
+
+
+def mouth_open(p: Picture, h: int) -> None:
+    """Speaking: a smile's top edge, and below it a mouth as open as `h` (0 to 4)."""
+    p.dot(8, 14)
+    p.dot(23, 14)
+    p.row(9, 22, 15)
+    if h == 0:
+        p.row(11, 20, 16)
+        return
+    for y in range(16, 16 + h):
+        p.dot(9 + (y - 15) // 2, y)
+        p.dot(22 - (y - 15) // 2, y)
+    p.row(10 + h // 2, 21 - h // 2, 16 + h)
+
+
+def mouth_small(p: Picture) -> None:
+    p.row(14, 17, 15)
+    p.dot(13, 16)
+    p.dot(18, 16)
+    p.row(14, 17, 17)
+
+
+def mouth_flat(p: Picture, dx: int = 0) -> None:
+    p.row(12 + dx, 19 + dx, 16)
+
+
+def antenna(p: Picture, wave: int) -> None:
+    """On her head, sending: rings going out from its tip, `wave` 0 to 3."""
+    p.row(15, 16, 1)
+    p.row(15, 16, 2)
+    p.row(15, 16, 3)
+    for r in range(1, wave + 1):
+        for y, lean in ((0, 0), (1, 1), (2, 0)):
+            p.dot(14 - 2 * r - lean, y)
+            p.dot(17 + 2 * r + lean, y)
+
+
+def meter(p: Picture, level: float) -> None:
+    n = round(max(0.0, min(1.0, level)) * 10)
+    if n:
+        p.row(16 - n, 15 + n, 21)
+
+
+Z_BIG = ["####", "  # ", " #  ", "####"]
+Z_SMALL = ["###", " # ", "###"]
+
+# ---------------------------------------------------------------- what is known
+
+
+class Morgan:
+    """What Morgan has said: her state, how loud, whether muted, and her status for screen 4."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.state = "idle"
+        self.since = time.monotonic()
+        self.muted = False
+        self.level = {"morgan": (0.0, 0.0), "user": (0.0, 0.0)}
+        self.status: dict = {}
+        self.account = ""
+        self.config: dict = {}
+        self.status_at = 0.0
+        self.woke = 0.0  # when the wake word was last heard
+
+    def set_state(self, s: str) -> None:
+        with self.lock:
+            if s == "muted":
+                self.muted = True
+                return
+            self.muted = False
+            if s and s != self.state:
+                self.state, self.since = s, time.monotonic()
+                if s == "listening":
+                    self.woke = time.monotonic()
+
+    def heard(self, who: str, value: float) -> None:
+        with self.lock:
+            self.level[who] = (value, time.monotonic())
+
+    def loud(self, who: str, within: float) -> float | None:
+        with self.lock:
+            v, at = self.level.get(who, (0.0, 0.0))
+        return v if time.monotonic() - at < within else None
+
+
+def ask(path: str, line: str, timeout: float = 20) -> dict:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(timeout)
+        s.connect(path)
+        s.sendall(line.encode() + b"\n")
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    return json.loads(buf.split(b"\n")[0] or b"{}")
+
+
+def keep_status(m: Morgan, path: str) -> None:
+    """Morgan's status, her settings and the Oracle's account, asked again every half minute."""
+    while True:
+        try:
+            st = ask(path, "status")
+            cfg = ask(path, "admin " + json.dumps({"op": "config.get"}))
+            acct = ask(path, "admin " + json.dumps({"op": "oracle.account"}), 60)
+            with m.lock:
+                m.status, m.config, m.status_at = st, cfg, time.time()
+                m.account = acct.get("email") or cfg.get("oracleAccount") or ("signed in" if acct.get("loggedIn") else "not signed in")
+        except (OSError, ValueError):
+            with m.lock:
+                m.status = {}
+        time.sleep(30)
+
+
+def read_states(m: Morgan) -> None:
+    """Morgan's state, a word a line; its end is Morgan's going, and this goes with it."""
+    for line in sys.stdin:
+        m.set_state(line.strip())
+    os._exit(0)
+
+
+def watch_levels(m: Morgan, path: str) -> None:
+    """Morgan's events, for how loud: kept up, and taken up again whenever the socket goes."""
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(path)
+                s.sendall(b"watch\n")
+                buf = b""
+                while True:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    *lines, buf = buf.split(b"\n")
+                    for line in lines:
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if e.get("type") == "level":
+                            m.heard(str(e.get("who")), float(e.get("value") or 0))
+        except OSError:
+            pass
+        time.sleep(3)
+
+
+# ---------------------------------------------------------------- the weather
+
+SKY = {0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Cloudy", 45: "Fog", 48: "Freezing fog",
+       51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle", 56: "Freezing drizzle", 57: "Freezing drizzle",
+       61: "Light rain", 63: "Rain", 65: "Heavy rain", 66: "Freezing rain", 67: "Freezing rain",
+       71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains", 80: "Showers", 81: "Showers",
+       82: "Heavy showers", 85: "Snow showers", 86: "Snow showers", 95: "Thunderstorm", 96: "Thunder, hail",
+       99: "Thunder, hail"}
+
+ICONS = {
+    "sun": ["    #  #    ", " #   ##   # ", "   ######   ", "  ########  ", "# ######## #", "  ########  ",
+            "   ######   ", " #   ##   # ", "    #  #    "],
+    "partly": ["  #  #      ", "   ###      ", "# #####     ", "  ####  ##  ", "   ## ######", "  ##########",
+               " ###########", "  ######### ", "            "],
+    "cloud": ["            ", "    ####    ", "   ######   ", " ##########  ", "############", "############",
+              " ########## ", "            ", "            "],
+    "rain": ["    ####    ", "  ########  ", " ########## ", "############", " ########## ", "            ",
+             " #  #  #  # ", "#  #  #  #  ", "            "],
+    "snow": ["    ####    ", "  ########  ", " ########## ", "############", " ########## ", "            ",
+             " #   #   #  ", "   #   #   #", " #   #   #  "],
+    "storm": ["    ####    ", "  ########  ", " ########## ", "############", " ##### #### ", "     ##     ",
+              "    ##      ", "   ####     ", "     #      "],
+    "fog": ["            ", "############", "            ", " ########## ", "            ", "############",
+            "            ", " ########## ", "            "],
+}
+
+
+def icon_for(code: int) -> str:
+    if code in (0, 1):
+        return "sun"
+    if code == 2:
+        return "partly"
+    if code == 3:
+        return "cloud"
+    if code in (45, 48):
+        return "fog"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code >= 95:
+        return "storm"
+    return "rain"
+
+
+class Weather:
+    def __init__(self, m: Morgan) -> None:
+        self.m = m
+        self.lock = threading.Lock()
+        self.now: dict | None = None
+        self.error = ""
+        self.place = ""
+
+    def keep(self) -> None:
+        while True:
+            wait = 900
+            try:
+                self.fetch()
+            except Exception as e:  # noqa: BLE001 — said on the screen, tried again
+                with self.lock:
+                    self.error = str(e)[:80]
+                wait = 120
+            time.sleep(wait)
+
+    def fetch(self) -> None:
+        with self.m.lock:
+            cfg = dict(self.m.config)
+        home = str(cfg.get("home") or "").strip()
+        if not home:
+            with self.lock:
+                self.now, self.error = None, "No home is set for Morgan"
+            raise RuntimeError("no home")
+        place = self.where(home)
+        zone = str(cfg.get("timeZone") or "")
+        units = str(cfg.get("weatherUnits") or "auto")
+        f = units == "f" or (units == "auto" and (zone.startswith("America/") or zone.startswith("US/") or not zone))
+        q = urllib.parse.urlencode({
+            "latitude": f"{place['lat']:.3f}", "longitude": f"{place['lon']:.3f}", "timezone": "auto", "forecast_days": "1",
+            "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            "temperature_unit": "fahrenheit" if f else "celsius", "wind_speed_unit": "mph" if f else "kmh"})
+        got = json.load(urllib.request.urlopen(f"https://api.open-meteo.com/v1/forecast?{q}", timeout=20))
+        cur, day = got["current"], got["daily"]
+        with self.lock:
+            self.place, self.error = place["name"], ""
+            self.now = {"t": round(cur["temperature_2m"]), "feels": round(cur["apparent_temperature"]),
+                        "code": int(cur["weather_code"]), "wind": round(cur["wind_speed_10m"]), "windu": "mph" if f else "km/h",
+                        "hi": round(day["temperature_2m_max"][0]), "lo": round(day["temperature_2m_min"][0]),
+                        "rain": day["precipitation_probability_max"][0], "at": time.strftime("%-I:%M %p")}
+
+    @staticmethod
+    def where(home: str) -> dict:
+        """Morgan's home: "lat, lon" as it is, or a place by name, found by Open-Meteo."""
+        parts = [x.strip() for x in home.split(",")]
+        try:
+            if len(parts) == 2:
+                return {"lat": float(parts[0]), "lon": float(parts[1]), "name": ""}
+        except ValueError:
+            pass
+        q = urllib.parse.urlencode({"name": parts[0], "count": "10", "language": "en", "format": "json"})
+        found = json.load(urllib.request.urlopen(f"https://geocoding-api.open-meteo.com/v1/search?{q}", timeout=20)).get("results") or []
+        rest = " ".join(parts[1:]).lower()
+        best = next((r for r in found if rest and rest in f"{r.get('admin1', '')} {r.get('country', '')} {r.get('country_code', '')}".lower()),
+                    found[0] if found else None)
+        if not best:
+            raise RuntimeError(f"No place called {home}")
+        return {"lat": best["latitude"], "lon": best["longitude"], "name": best["name"]}
+
+
+# ---------------------------------------------------------------- the screens
+
+
+class Screens:
+    FACE, MUTED, WEATHER, STATUS = 1, 2, 3, 4
+
+    def __init__(self, m: Morgan, w: Weather, say) -> None:
+        self.m, self.w, self.say = m, w, say
+        self.shown = self.FACE
+        self.chosen_at = time.monotonic()
+        self.next_blink = time.monotonic() + random.uniform(2, 6)
+        self.next_glance = time.monotonic() + random.uniform(8, 16)
+
+    def choose(self, n: int) -> None:
+        """A button: that screen, and Morgan muted on 2 and only on 2."""
+        self.shown, self.chosen_at = n, time.monotonic()
+        with self.m.lock:
+            muted = self.m.muted
+        if (n == self.MUTED) != muted:
+            self.say("hold")
+
+    def draw(self, now: float) -> Picture:
+        with self.m.lock:
+            state, since, muted, woke = self.m.state, self.m.since, self.m.muted, self.m.woke
+        # Woken on the weather or the status: her face again, for the conversation.
+        if self.shown in (self.WEATHER, self.STATUS) and (woke > self.chosen_at or state in ("listening", "thinking", "consulting", "speaking", "transcribing")):
+            self.shown = self.FACE
+        if self.shown == self.MUTED and not muted and now - self.chosen_at > 3:
+            # Unmuted another way (a voice command, her own settings): her face again.
+            self.shown = self.FACE
+        if self.shown == self.WEATHER:
+            return self.weather(now)
+        if self.shown == self.STATUS:
+            return self.status(now)
+        if self.shown == self.MUTED or muted:
+            return self.asleep(now)
+        return self.face(now, state, now - since)
+
+    # ---- 1: her face
+
+    def face(self, now: float, state: str, t: float) -> Picture:
+        p = Picture(10, 1)
+        if state == "idle":
+            if now >= self.next_blink + 0.15:
+                self.next_blink = now + random.uniform(2.5, 7)
+            if now >= self.next_glance + 1.2:
+                self.next_glance = now + random.uniform(8, 18)
+            glance = (1 if int(self.next_glance) % 2 else -1) if now >= self.next_glance else 0
+            if now >= self.next_blink:
+                eyes_shut(p)
+            else:
+                eyes_open(p, dx=glance)
+            smile(p)
+        elif state == "listening":
+            eyes_open(p, tall=5)
+            mouth_small(p)
+            meter(p, self.m.loud("user", 0.5) or 0.0)
+        elif state in ("thinking", "transcribing", "consulting"):
+            quick = state == "consulting"
+            look = [(-1, -1), (0, -1), (1, -1), (0, -1)][int(t / (0.35 if quick else 0.6)) % 4]
+            eyes_open(p, dx=look[0], dy=look[1])
+            mouth_flat(p, dx=look[0])
+            antenna(p, int(t / (0.15 if quick else 0.3)) % 4)
+        elif state == "speaking":
+            eyes_happy(p)
+            loud = self.m.loud("morgan", 0.3)
+            # No word of how loud: talking at a speaking pace all the same.
+            h = round(2 + 2 * math.sin(t * 11) * math.sin(t * 3.1)) if loud is None else round(min(1.0, loud * 1.6) * 4)
+            mouth_open(p, max(0, min(4, h)))
+        elif state == "offline":
+            p.dim = True
+            eyes_crossed(p)
+            mouth_flat(p)
+        else:
+            eyes_open(p)
+            smile(p)
+        return p
+
+    # ---- 2: muted, asleep
+
+    def asleep(self, now: float) -> Picture:
+        p = Picture(10, 1, dim=True)
+        eyes_asleep(p)
+        mouth_flat(p)
+        # Zs drifting up and away, one after another.
+        for k in range(2):
+            phase = (now / 2.4 + k / 2) % 1
+            p.sprite(24 + int(phase * 4), 6 - int(phase * 6), Z_BIG if k == 0 else Z_SMALL)
+        return p
+
+    # ---- 3: the weather
+
+    def weather(self, now: float) -> Picture:
+        p = Picture(2, 0)
+        with self.w.lock:
+            w, err, place = self.w.now, self.w.error, self.w.place
+        p.text(4, 3, "WEATHER")
+        if place:
+            p.text(160 - 4 - 6 * min(len(place), 18), 3, place[:18])
+        p.row(0, 159, 12)
+        if not w:
+            p.centered(50, err or "Asking...")
+            if "home" in err:
+                p.centered(64, "Ask to set Morgan's home")
+            return p
+        p.sprite(8, 22, ICONS[icon_for(w["code"])], 4)
+        deg = f"{w['t']}°"
+        p.text(66, 22, deg, 5)
+        p.text(66, 62, SKY.get(w["code"], "")[:15])
+        p.text(66, 72, f"feels {w['feels']}°")
+        p.row(0, 159, 86)
+        p.text(4, 92, f"H {w['hi']}°  L {w['lo']}°")
+        p.text(4, 102, f"Rain {w['rain']}%  Wind {w['wind']} {w['windu']}")
+        p.text(4, 112, f"as of {w['at']}")
+        return p
+
+    # ---- 4: status
+
+    def status(self, now: float) -> Picture:
+        p = Picture(2, 0)
+        with self.m.lock:
+            st, acct, state, at = dict(self.m.status), self.m.account, self.m.state, self.m.status_at
+        p.text(4, 3, "STATUS")
+        p.text(160 - 4 - 6 * 8, 3, time.strftime("%I:%M %p").lstrip("0").rjust(8))
+        p.row(0, 159, 12)
+        linked = bool(st) and state != "offline"
+        lines = [
+            ("Server", str(st.get("server") or "?").split(":")[0].removesuffix(".local") + (" OK" if linked else " DOWN")),
+            ("Device", f"{st.get('device', '?')}, {st.get('state', state)}"),
+            ("Model", str(st.get("model", "?"))),
+            ("Oracle", str(st.get("oracle", "?"))),
+            ("Claude", (acct or "?").replace("_", " ")),
+            ("Voice", f"{st.get('voice', '?')} ({st.get('engine', '?')})"),
+            ("Wake", str(st.get("wakeWord", "?")) + (" (muted)" if st.get("muted") else "")),
+        ]
+        y = 17
+        for k, v in lines:
+            p.text(4, y, k)
+            # A long value goes on under itself, never off the edge; at most two lines.
+            for part in [v[i:i + 19] for i in range(0, min(len(v), 38), 19)] or [""]:
+                p.text(46, y, part)
+                y += 10
+        p.row(0, 159, y + 1)
+        y += 5
+        for line in dot_facts():
+            if y > 112:
+                break
+            p.text(4, y, line[:26])
+            y += 10
+        return p
+
+
+_facts: tuple[float, list[str]] = (0.0, [])
+
+
+def dot_facts() -> list[str]:
+    """The Dot itself: its address, its Wi-Fi, how warm and how long up. Read again every ten seconds."""
+    global _facts
+    if time.time() - _facts[0] < 10:
+        return _facts[1]
+    ip = "?"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            ip = s.getsockname()[0]
+    except OSError:
+        pass
+    wifi = "?"
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "active,ssid,signal", "dev", "wifi"], capture_output=True, text=True, timeout=5).stdout
+        on = next((l.split(":") for l in out.splitlines() if l.startswith("yes:")), None)
+        wifi = f"{on[1]} {on[2]}%" if on else "none"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    temp = "?"
+    try:
+        temp = f"{int(open('/sys/class/thermal/thermal_zone0/temp').read()) / 1000:.0f}°C"
+    except (OSError, ValueError):
+        pass
+    up = "?"
+    try:
+        s = float(open("/proc/uptime").read().split()[0])
+        up = f"{int(s // 86400)}d {int(s % 86400 // 3600)}h" if s >= 86400 else f"{int(s // 3600)}h {int(s % 3600 // 60)}m"
+    except (OSError, ValueError):
+        pass
+    _facts = (time.time(), [f"{socket.gethostname()} {ip}", f"WiFi {wifi}", f"{temp}  up {up}"])
+    return _facts[1]
+
+
+# ---------------------------------------------------------------- the panel
+
+
+class Panel:
+    def __init__(self, path: str) -> None:
+        self.fb = open(path, "r+b", buffering=0)
+        self.stride = W * 2
+        self.shown: dict[int, bytes] = {}
+        self.fb.seek(0)
+        self.fb.write(BLACK * (W * H))
+
+    def show(self, p: Picture) -> None:
+        lit, scan = DIM if p.dim else GREEN
+        c, gap = p.cell, p.gap
+        span = c - gap
+        dark = BLACK * W
+        for y in range(p.rows):
+            cells = [(x, y) in p.on for x in range(p.cols)]
+            key = bytes(cells) + bytes([c, p.dim])
+            if self.shown.get(y) == key:
+                continue
+            self.shown[y] = key
+            # A block lit, and a dark gap right and below, as a terminal's pixels were; every other line of it a
+            # little dimmer, as its scanlines were.
+            bright = b"".join((lit * span if on else BLACK * span) + BLACK * gap for on in cells)
+            dimmer = b"".join((scan * span if on else BLACK * span) + BLACK * gap for on in cells)
+            lines = [(bright if (y * c + i) % 2 == 0 else dimmer) if i < span else dark for i in range(c)]
+            self.fb.seek(y * c * self.stride)
+            self.fb.write(b"".join(lines))
+        # A change of block size: what was drawn at the other size is stale everywhere.
+        for y in [k for k in self.shown if k >= p.rows]:
+            del self.shown[y]
+
+    def clear(self) -> None:
+        self.fb.seek(0)
+        self.fb.write(BLACK * (W * H))
+        self.shown = {}
+
+
+# ---------------------------------------------------------------- the buttons
+
+
+def buttons(pins: list[int], pressed) -> None:
+    """The POD's buttons, pulled up, pressed to ground: `pressed(n)` with the button's number, 1 to 4."""
+    import gpiod  # noqa: PLC0415 — only where there are buttons
+    from gpiod.line import Bias, Direction, Edge  # noqa: PLC0415
+    from datetime import timedelta  # noqa: PLC0415
+    settings = gpiod.LineSettings(direction=Direction.INPUT, bias=Bias.PULL_UP, edge_detection=Edge.FALLING,
+                                  debounce_period=timedelta(milliseconds=30))
+    chip = next((f"/dev/{d}" for d in sorted(os.listdir("/dev")) if d.startswith("gpiochip")
+                 and gpiod.Chip(f"/dev/{d}").get_info().label.startswith("pinctrl-")), "/dev/gpiochip0")
+    # Each pin on its own: one still held by something else (a sound board's overlay) is said, and the rest work.
+    free = []
+    for pin in pins:
+        try:
+            gpiod.request_lines(chip, consumer="morgan-screen", config={pin: settings}).release()
+            free.append(pin)
+        except (OSError, ValueError) as e:
+            print(f"screen: button {pins.index(pin) + 1} (GPIO {pin}) not free: {e}", file=sys.stderr, flush=True)
+    if not free:
+        return
+    with gpiod.request_lines(chip, consumer="morgan-screen", config={tuple(free): settings}) as req:
+        last = 0.0
+        while True:
+            for ev in req.read_edge_events():
+                if time.monotonic() - last > 0.25:
+                    last = time.monotonic()
+                    pressed(pins.index(ev.line_offset) + 1)
+
+
+def main() -> None:
+    a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    a.add_argument("--fb", default="/dev/fb0")
+    a.add_argument("--socket", default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "heymorgan.sock"))
+    a.add_argument("--pins", default="16,20,21,26", help="the GPIO of buttons 1 to 4, in order")
+    a.add_argument("--show", choices=["face", "muted", "weather", "status"], help="one screen, without Morgan's states")
+    a.add_argument("--state", help="her face in this state")
+    a.add_argument("--demo", action="store_true", help="every face in turn")
+    a.add_argument("--buttons", action="store_true", help="say which pin each press is on, and nothing else")
+    args = a.parse_args()
+    pins = [int(x) for x in args.pins.split(",")]
+
+    if args.buttons:
+        print(f"Press each button; watching GPIO {pins}.", flush=True)
+        buttons(pins, lambda n: print(f"button on GPIO {pins[n - 1]} (now {n})", flush=True))
+        return
+
+    m = Morgan()
+    out_lock = threading.Lock()
+
+    def say(word: str) -> None:
+        with out_lock:
+            sys.stdout.write(word + "\n")
+            sys.stdout.flush()
+
+    w = Weather(m)
+    screens = Screens(m, w, say)
+    panel = Panel(args.fb)
+    alone = bool(args.show or args.state or args.demo)
+    threading.Thread(target=keep_status, args=(m, args.socket), daemon=True).start()
+    # The weather once her settings are known (its place is her `home`).
+    threading.Thread(target=lambda: (time.sleep(3), w.keep()), daemon=True).start()
+    if args.show:
+        screens.shown = {"face": 1, "muted": 2, "weather": 3, "status": 4}[args.show]
+        screens.say = lambda _w: None
+    if args.state:
+        m.set_state(args.state)
+    elif args.demo:
+        def demo() -> None:
+            for s in ["idle", "listening", "thinking", "consulting", "speaking", "offline", "muted"] * 100:
+                m.set_state(s)
+                for _ in range(40):
+                    if s == "listening":
+                        m.heard("user", random.random())
+                    time.sleep(0.1)
+        threading.Thread(target=demo, daemon=True).start()
+    if not alone:
+        threading.Thread(target=read_states, args=(m,), daemon=True).start()
+        threading.Thread(target=watch_levels, args=(m, args.socket), daemon=True).start()
+    if not args.show:
+        def run_buttons() -> None:
+            try:
+                buttons(pins, screens.choose)
+            except Exception as e:  # noqa: BLE001 — the screen still shows; said once
+                print(f"screen: no buttons: {e}", file=sys.stderr, flush=True)
+        threading.Thread(target=run_buttons, daemon=True).start()
+    try:
+        while True:
+            now = time.monotonic()
+            panel.show(screens.draw(now))
+            time.sleep(max(0.0, 0.07 - (time.monotonic() - now)))
+    except KeyboardInterrupt:
+        panel.clear()
+
+
+if __name__ == "__main__":
+    main()
