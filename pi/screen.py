@@ -871,12 +871,8 @@ class Screens:
     def clock(self, now: float) -> Picture:
         """The time large, the day and date, and the weather now, as a terminal left alone might show them."""
         p = Picture(2, 0)
-        # The time, and its AM or PM small beside it: room for "12:59" at this size.
-        hm, ampm = time.strftime("%-I:%M"), time.strftime("%p")
-        tw = (6 * len(hm) - 1) * 5
-        left = (160 - (tw + 3 + 6 * len(ampm) - 1)) // 2
-        p.text(left, 12, hm, 5)
-        p.text(left + tw + 3, 12, ampm)
+        # The time alone, at a size "12:59" fits.
+        p.centered(12, time.strftime("%-I:%M"), 5)
         p.centered(56, time.strftime("%A, %B %-d"))
         with self.w.lock:
             w = self.w.now
