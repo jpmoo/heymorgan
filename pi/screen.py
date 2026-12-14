@@ -281,7 +281,7 @@ SMILES = ("smile0", "smile1", "grin")
 FACE_TOP = 3
 
 
-def emoticon(p: Picture, eyes: str | None, mouth: str, x: int = 9, y: int = FACE_TOP, dx: int = 0) -> None:
+def emoticon(p: Picture, eyes: str | None, mouth: str | None, x: int = 9, y: int = FACE_TOP, dx: int = 0) -> None:
     """Eyes and a mouth as typed, ":)", then turned a quarter clockwise to stand upright: the eyes on top, the mouth
     beneath. Each dot is two blocks. The eyes keep their place whatever they are; the mouth's first dot comes two dots
     below where open eyes end, whatever its shape. `eyes` None: drawn by whoever called. `dx`: the eyes looking aside."""
@@ -293,6 +293,8 @@ def emoticon(p: Picture, eyes: str | None, mouth: str, x: int = 9, y: int = FACE
                     p.box(x + (6 - r + aside) * 2, y + (down + c) * 2, 2, 2)
     if eyes:
         put(EMO[eyes], 0, dx)
+    if not mouth:
+        return
     cols = EMO[mouth]
     first = next((c for c, bits in enumerate(cols) if bits), 0)
     # Under the middle of the eyes (rows 1 to 5, as typed), whichever rows of its cell the glyph is drawn in.
@@ -304,6 +306,11 @@ def sleeping_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """Shut, peacefully: each eye a little arc, its ends up, where open eyes stand (blocks, not dots: finer)."""
     for left in (x + 1, x + 7):
         p.sprite(left, y + 3, ["#   #", "## ##", " ### "])
+
+
+def tongue(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
+    """Her tongue out: a straight mouth, and from its middle a rounded tongue with a groove down it."""
+    p.sprite(x + 3, y + 10, ["########", "########", " #    # ", " #    # ", " # ## # ", "  ####  "])
 
 
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
@@ -780,7 +787,8 @@ class Screens:
         p = Picture(10, 1)
         if now < self.surprised_until:
             # Tapped: her tongue out at you.
-            emoticon(p, "eyes", "tongue")
+            emoticon(p, "eyes", None)
+            tongue(p)
             return p
         waking = now - self.waking_since
         if waking < 1.5:
@@ -797,19 +805,18 @@ class Screens:
         blinking = now >= self.next_blink
         if state == "idle":
             if now >= self.next_smile:
-                self.depth = max(0, min(2, self.depth + random.choice((-1, 1))))
+                # Between her two gentler smiles only.
+                self.depth = 1 - min(1, self.depth)
                 self.next_smile = now + random.uniform(3, 9)
             if now >= self.next_quirk:
-                self.quirk = random.choice(("wink", "tongue"))
+                self.quirk = "wink"
                 self.quirk_until = now + (0.7 if self.quirk == "wink" else 1.5)
                 self.next_quirk = now + random.uniform(20, 45)
             quirk = self.quirk if now < self.quirk_until else ""
             if quirk == "wink":
-                emoticon(p, "wink", "smile1")
-            elif quirk == "tongue":
-                emoticon(p, "blink" if blinking else "eyes", "tongue")
+                emoticon(p, "wink", SMILES[min(1, self.depth)])
             else:
-                emoticon(p, "blink" if blinking else "eyes", SMILES[self.depth])
+                emoticon(p, "blink" if blinking else "eyes", SMILES[min(1, self.depth)])
         elif state == "listening":
             # Listening: her mouth shut, a short straight line.
             emoticon(p, "blink" if blinking else "eyes", "flat")
