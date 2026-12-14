@@ -469,7 +469,7 @@ def settings() -> dict[str, str]:
         PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
         SWIPE=reverse          a swipe the other way round, if the panel has it so
         TOUCH_LOG=1            each touch said in Morgan's log: where it began and ended, and what it was taken for
-        SCREEN_OFF=60          seconds with nothing done before the screen goes dark; 0, never
+        CLOCK_AFTER=40         seconds with nothing done before the clock shows (the time, the day, the weather); 0, never
         FACE=pixel             her face drawn in blocks, as it first was; not set, an old emoticon, ":)" and its kin
         COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
     """
@@ -622,10 +622,10 @@ class Screens:
         self.depth = 1  # how deep the smile is, and when it may change
         self.next_smile = time.monotonic() + random.uniform(3, 8)
         self.color = chosen_color()
-        self.surprised_until = 0.0
-        self.touched_at = time.monotonic()  # the last thing done by hand, or by her: after SCREEN_OFF seconds, dark
-        self.dark = False
-        self.off_after = (0.0, 60.0)  # when SCREEN_OFF was last read, and what it said
+        self.surprised_until = 0.0  # the block face's surprise (FACE=pixel)
+        self.touched_at = time.monotonic()  # the last thing done by hand, or by her: after CLOCK_AFTER seconds, the clock
+        self.dark = False  # the clock showing, resting: a touch only brings back what was there
+        self.off_after = (0.0, 40.0)  # when CLOCK_AFTER was last read, and what it said
         self.style = "emoticon"  # FACE: her face as an emoticon, or "pixel"
         self.quirk, self.quirk_until = "", 0.0  # a wink, now and then
         self.look, self.look_until, self.next_look = 0, 0.0, time.monotonic() + random.uniform(4, 10)  # a glance aside
@@ -649,14 +649,15 @@ class Screens:
 
     def choose(self, n: int) -> None:
         """A button, or a tap on its screen: that screen, and Morgan asleep on 2 and only on 2. Its own button again (a
-        tap): on 1 a cross face for a moment, on 2 her face again (awake), on 3 the five days or now again, on 4
+        tap): on 1 talk (she listens, or stops), on 2 her face again (awake), on 3 the five days or now again, on 4
         the next color."""
         again = n == self.shown
         if again and n == self.MUTED:
             # Woken: her face, listening again.
             n, again = self.FACE, False
         if again and n == self.FACE:
-            self.surprised_until = time.monotonic() + 1.6
+            # Talk: as her button does — she listens, or, listening or speaking, stops (daemon.mjs, pressed).
+            self.say("press")
         elif again and n == self.WEATHER:
             self.days = not self.days
         elif again and n == self.STATUS:
@@ -679,19 +680,21 @@ class Screens:
         with self.m.lock:
             stirred = self.m.stirred
         if stirred > self.touched_at:
-            # She heard her wake word, or is doing something: lit again.
+            # She heard her wake word, or is doing something: her screen again, and her face if she is awake.
             self.touched_at, self.dark = stirred, False
         if now - self.off_after[0] > 5:
             mine = settings()
             self.style = mine.get("FACE", "emoticon").lower()
             try:
-                self.off_after = (now, float(mine.get("SCREEN_OFF", "60")))
+                self.off_after = (now, float(mine.get("CLOCK_AFTER", "40")))
             except ValueError:
-                self.off_after = (now, 60.0)
+                self.off_after = (now, 40.0)
         if self.off_after[1] > 0 and now - self.touched_at > self.off_after[1]:
-            # Nothing done for a while: dark. The panel's light is wired on, so dark is black, not off.
+            # Nothing done for a while: resting, the clock.
             self.dark = True
-            return Picture(10, 1)
+            p = self.clock(now)
+            p.color = self.color
+            return p
         p = self.picture(now)
         p.color = self.color
         return p
@@ -787,12 +790,6 @@ class Screens:
     def emote(self, now: float, state: str, t: float) -> Picture:
         """Her face as an old emoticon: ":)" and its kin, blinking."""
         p = Picture(10, 1)
-        if now < self.surprised_until:
-            # Tapped: cross with you, for a moment.
-            cross_eyes(p)
-            # Her gentle smile, upside down.
-            emoticon(p, None, "frown0")
-            return p
         waking = now - self.waking_since
         if waking < 1.5:
             # Eyes shut, open, a blink, and a smile.
@@ -867,6 +864,29 @@ class Screens:
             phase = (now / 2.4 + k / 2) % 1
             # Ten rows up, half a cycle apart: five rows between them, so always a row clear.
             p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL)
+        return p
+
+    # ---- resting: the clock
+
+    def clock(self, now: float) -> Picture:
+        """The time large, the day and date, and the weather now, as a terminal left alone might show them."""
+        p = Picture(2, 0)
+        # The time, and its AM or PM small beside it: room for "12:59" at this size.
+        hm, ampm = time.strftime("%-I:%M"), time.strftime("%p")
+        tw = (6 * len(hm) - 1) * 5
+        left = (160 - (tw + 3 + 6 * len(ampm) - 1)) // 2
+        p.text(left, 12, hm, 5)
+        p.text(left + tw + 3, 12, ampm)
+        p.centered(56, time.strftime("%A, %B %-d"))
+        with self.w.lock:
+            w = self.w.now
+        if w:
+            line = f"{w['t']}°  {SKY.get(w['code'], '')}"
+            width = 24 + 4 + 6 * len(line)
+            left = (160 - width) // 2
+            p.sprite(left, 74, ICONS[icon_for(w["code"])], 2)
+            p.text(left + 28, 80, line)
+            p.centered(100, f"H {w['hi']}°  L {w['lo']}°")
         return p
 
     # ---- 3: the weather
