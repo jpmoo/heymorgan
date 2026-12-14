@@ -265,6 +265,32 @@ def meter(p: Picture, level: float) -> None:
         p.row(16 - n, 15 + n, 21)
 
 
+# ---------------------------------------------------------------- her face as an old emoticon, sideways
+
+# Eyes and mouths in the 5x7 font's own terms (a column a byte, low bit at the top), drawn two blocks a dot.
+EMO = {
+    "eyes": FONT[":"], "blink": [0x00, 0x00, 0x36, 0x00, 0x00], "wink": FONT[";"], "shut": [0x00, 0x00, 0x7F, 0x00, 0x00],
+    "crossed": FONT["X"],
+    "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
+    "tongue": FONT["P"], "hmm": FONT["/"], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
+}
+SMILES = ("smile0", "smile1", "grin")
+
+
+def emoticon(p: Picture, eyes: str, mouth: str, x: int = 7, y: int = 4) -> None:
+    """Eyes and a mouth, side by side as typed: ":)" turned on its side, each dot two blocks. The eyes keep their place
+    whatever they are; the mouth's first dot comes two dots after where open eyes end, whatever its shape."""
+    def put(cols: list[int], at: int) -> None:
+        for c, bits in enumerate(cols):
+            for r in range(7):
+                if bits >> r & 1:
+                    p.box(at + c * 2, y + r * 2, 2, 2)
+    put(EMO[eyes], x)
+    cols = EMO[mouth]
+    first = next((c for c, bits in enumerate(cols) if bits), 0)
+    put(cols, x + (5 - first) * 2)
+
+
 Z_BIG = ["####", "  # ", " #  ", "####"]
 Z_SMALL = ["###", " # ", "###"]
 
@@ -403,6 +429,7 @@ def settings() -> dict[str, str]:
         SWIPE=reverse          a swipe the other way round, if the panel has it so
         TOUCH_LOG=1            each touch said in Morgan's log: where it began and ended, and what it was taken for
         SCREEN_OFF=60          seconds with nothing done before the screen goes dark; 0, never
+        FACE=pixel             her face drawn in blocks, as it first was; not set, an old emoticon, ":)" and its kin
         COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
     """
     out: dict[str, str] = {}
@@ -558,6 +585,9 @@ class Screens:
         self.touched_at = time.monotonic()  # the last thing done by hand, or by her: after SCREEN_OFF seconds, dark
         self.dark = False
         self.off_after = (0.0, 60.0)  # when SCREEN_OFF was last read, and what it said
+        self.style = "emoticon"  # FACE: her face as an emoticon, or "pixel"
+        self.quirk, self.quirk_until = "", 0.0  # a wink or a tongue out, now and then
+        self.next_quirk = time.monotonic() + random.uniform(15, 35)
         self.waking_since = -10.0  # coming from screen 2: waking up
         self.days = False  # the weather's five days, not now
 
@@ -610,8 +640,10 @@ class Screens:
             # She heard her wake word, or is doing something: lit again.
             self.touched_at, self.dark = stirred, False
         if now - self.off_after[0] > 5:
+            mine = settings()
+            self.style = mine.get("FACE", "emoticon").lower()
             try:
-                self.off_after = (now, float(settings().get("SCREEN_OFF", "60")))
+                self.off_after = (now, float(mine.get("SCREEN_OFF", "60")))
             except ValueError:
                 self.off_after = (now, 60.0)
         if self.off_after[1] > 0 and now - self.touched_at > self.off_after[1]:
@@ -636,7 +668,9 @@ class Screens:
         if self.shown == self.STATUS:
             return self.status(now)
         if self.shown == self.MUTED or muted:
-            return self.asleep(now)
+            return self.asleep_emoticon(now) if self.style != "pixel" else self.asleep(now)
+        if self.style != "pixel":
+            return self.emote(now, state, now - since)
         return self.face(now, state, now - since)
 
     # ---- 1: her face
@@ -707,6 +741,67 @@ class Screens:
         return p
 
     # ---- 2: muted, asleep
+
+    def emote(self, now: float, state: str, t: float) -> Picture:
+        """Her face as an old emoticon: ":)" and its kin, blinking."""
+        p = Picture(10, 1)
+        if now < self.surprised_until:
+            emoticon(p, "eyes", "oh")
+            return p
+        waking = now - self.waking_since
+        if waking < 1.5:
+            # Eyes shut, open, a blink, and a smile.
+            eyes = "shut" if waking < 0.5 else "blink" if 0.95 <= waking < 1.1 else "eyes"
+            emoticon(p, eyes, "smile0" if waking < 1.1 else "smile1")
+            return p
+        if now >= self.next_blink + 0.15:
+            self.again = not self.again and random.random() < 0.2
+            self.next_blink = now + (0.25 if self.again else random.uniform(2.5, 7))
+        blinking = now >= self.next_blink
+        if state == "idle":
+            if now >= self.next_smile:
+                self.depth = max(0, min(2, self.depth + random.choice((-1, 1))))
+                self.next_smile = now + random.uniform(3, 9)
+            if now >= self.next_quirk:
+                self.quirk = random.choice(("wink", "tongue"))
+                self.quirk_until = now + (0.7 if self.quirk == "wink" else 1.5)
+                self.next_quirk = now + random.uniform(20, 45)
+            quirk = self.quirk if now < self.quirk_until else ""
+            if quirk == "wink":
+                emoticon(p, "wink", "smile1")
+            elif quirk == "tongue":
+                emoticon(p, "blink" if blinking else "eyes", "tongue")
+            else:
+                emoticon(p, "blink" if blinking else "eyes", SMILES[self.depth])
+        elif state == "listening":
+            emoticon(p, "blink" if blinking else "eyes", "o")
+            meter(p, self.m.loud("user", 0.5) or 0.0)
+        elif state in ("thinking", "transcribing", "consulting"):
+            quick = state == "consulting"
+            emoticon(p, "blink" if blinking else "eyes", "hmm" if int(t / (0.4 if quick else 0.8)) % 2 == 0 else "hmm2")
+            for i in range(int(t / (0.25 if quick else 0.45)) % 4):
+                p.box(11 + 4 * i, 20, 2, 2)
+        elif state == "speaking":
+            loud = self.m.loud("morgan", 0.3)
+            level = (0.5 + 0.5 * math.sin(t * 11)) if loud is None else min(1.0, loud * 1.6)
+            emoticon(p, "blink" if blinking else "eyes", "smile1" if level < 0.2 else "grin" if level < 0.55 else "oh")
+        elif state == "muted":
+            p.dim = True
+            emoticon(p, "eyes", "zip")
+        elif state == "offline":
+            p.dim = True
+            emoticon(p, "crossed", "frown")
+        else:
+            emoticon(p, "blink" if blinking else "eyes", "smile1")
+        return p
+
+    def asleep_emoticon(self, now: float) -> Picture:
+        p = Picture(10, 1, dim=True)
+        emoticon(p, "shut", "smile0", x=4)
+        for k in range(2):
+            phase = (now / 2.4 + k / 2) % 1
+            p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL)
+        return p
 
     def asleep(self, now: float) -> Picture:
         p = Picture(10, 1, dim=True)
