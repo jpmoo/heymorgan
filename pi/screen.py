@@ -286,7 +286,8 @@ class Morgan:
         self.config: dict = {}
         self.status_at = 0.0
         self.woke = 0.0  # when the wake word was last heard
-        self.ask_now = threading.Event()  # the status wanted now: the screen was opened
+        self.ask_now = threading.Event()
+        self.stirred = 0.0  # when she last heard her wake word or did anything: the screen lit for it  # the status wanted now: the screen was opened
 
     def set_state(self, s: str) -> None:
         with self.lock:
@@ -298,6 +299,8 @@ class Morgan:
                 self.muted = True
                 return
             self.muted = False
+            if s in ("listening", "transcribing", "thinking", "consulting", "speaking"):
+                self.stirred = time.monotonic()
             if s and s != self.state:
                 self.state, self.since = s, time.monotonic()
                 if s == "listening":
@@ -376,6 +379,10 @@ def watch_levels(m: Morgan, path: str) -> None:
                             continue
                         if e.get("type") == "level":
                             m.heard(str(e.get("who")), float(e.get("value") or 0))
+                        elif e.get("type") in ("wake", "asleep"):
+                            # Her wake word, heard even asleep (when no state is told), or her waking: lit.
+                            with m.lock:
+                                m.stirred = time.monotonic()
         except OSError:
             pass
         time.sleep(3)
@@ -395,6 +402,7 @@ def settings() -> dict[str, str]:
         PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
         SWIPE=reverse          a swipe the other way round, if the panel has it so
         TOUCH_LOG=1            each touch said in Morgan's log: where it began and ended, and what it was taken for
+        SCREEN_OFF=60          seconds with nothing done before the screen goes dark; 0, never
         COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
     """
     out: dict[str, str] = {}
@@ -547,8 +555,18 @@ class Screens:
         self.next_smile = time.monotonic() + random.uniform(3, 8)
         self.color = chosen_color()
         self.surprised_until = 0.0
+        self.touched_at = time.monotonic()  # the last thing done by hand, or by her: after SCREEN_OFF seconds, dark
+        self.dark = False
+        self.off_after = (0.0, 60.0)  # when SCREEN_OFF was last read, and what it said
         self.waking_since = -10.0  # coming from screen 2: waking up
         self.days = False  # the weather's five days, not now
+
+    def by_hand(self, act) -> None:
+        """A button or a touch: the screen woken if it was dark, and nothing more; else `act`."""
+        dark = self.dark
+        self.touched_at, self.dark = time.monotonic(), False
+        if not dark:
+            act()
 
     def swipe(self, step: int) -> None:
         """A swipe: the next screen, or the one before, round and round."""
@@ -586,6 +604,20 @@ class Screens:
             self.say("sleep" if n == self.MUTED else "wake")
 
     def draw(self, now: float) -> Picture:
+        with self.m.lock:
+            stirred = self.m.stirred
+        if stirred > self.touched_at:
+            # She heard her wake word, or is doing something: lit again.
+            self.touched_at, self.dark = stirred, False
+        if now - self.off_after[0] > 5:
+            try:
+                self.off_after = (now, float(settings().get("SCREEN_OFF", "60")))
+            except ValueError:
+                self.off_after = (now, 60.0)
+        if self.off_after[1] > 0 and now - self.touched_at > self.off_after[1]:
+            # Nothing done for a while: dark. The panel's light is wired on, so dark is black, not off.
+            self.dark = True
+            return Picture(10, 1)
         p = self.picture(now)
         p.color = self.color
         return p
@@ -894,29 +926,34 @@ def touches(screens: "Screens") -> None:
             _s, _us, kind, code, value = struct.unpack("llHHi", dev.read(size))
             if kind == 3 and code in (0, 1):  # where (ABS_X, ABS_Y)
                 at[code] = value
-                if down and code not in first:
-                    first[code] = value
-                last[code] = value
+            elif kind == 0 and code == 0 and down:  # a whole report (SYN_REPORT)
+                # Where it began is the first whole report after the touch, not the touch's own: the panel says it is
+                # touched before it says where, and the last place known then is where the finger before lifted.
+                if not first:
+                    first = dict(at)
+                last = dict(at)
             elif kind == 1 and code == 330:  # touching (BTN_TOUCH)
                 if value:
-                    down, start, first, last = True, time.monotonic(), dict(at), dict(at)
+                    down, start, first, last = True, time.monotonic(), {}, {}
                     continue
                 down = False
+                if not first:
+                    continue
                 # The way the finger went most: across, by the panel's own reckoning (swapxy).
                 moved = {k: last.get(k, 0) - first.get(k, 0) for k in (0, 1)}
                 axis = max(moved, key=lambda k: abs(moved[k]))
                 took = time.monotonic() - start
                 what = "nothing"
                 if abs(moved[axis]) > SWIPE_MIN:
-                    # Towards lower numbers on the panel's own axis moves on: the other way from the first guess.
+                    # A swipe left (towards lower numbers, on this panel as turned) moves on to the next screen.
                     step = 1 if moved[axis] < 0 else -1
                     if settings().get("SWIPE", "").lower() == "reverse":
                         step = -step
                     what = f"swipe {step:+d}"
-                    screens.swipe(step)
+                    screens.by_hand(lambda: screens.swipe(step))
                 elif abs(moved[0]) < TAP_MAX and abs(moved[1]) < TAP_MAX and took < 0.8:
                     what = "tap"
-                    screens.tap()
+                    screens.by_hand(screens.tap)
                 if settings().get("TOUCH_LOG"):
                     print(f"screen: touch {first} -> {last}, moved {moved}, {took:.2f} s: {what}", file=sys.stderr, flush=True)
 
@@ -973,7 +1010,7 @@ def main() -> None:
     if not args.show:
         def run_buttons() -> None:
             try:
-                buttons(pins, screens.choose)
+                buttons(pins, lambda n: screens.by_hand(lambda: screens.choose(n)))
             except Exception as e:  # noqa: BLE001 — the screen still shows; said once
                 print(f"screen: no buttons: {e}", file=sys.stderr, flush=True)
         threading.Thread(target=run_buttons, daemon=True).start()
