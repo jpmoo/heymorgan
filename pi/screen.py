@@ -14,7 +14,8 @@ The buttons choose the screen:
                 beneath; thinking, eyes looking about and an antenna sending (quicker when she consults the Oracle);
                 speaking, happy eyes and a mouth as open as her voice is loud.
     2  Muted    her eyes closed, dozing: the microphone is off while this is shown, and only while it is.
-    3  Weather  where Morgan's `home` setting says, from Open-Meteo, every quarter hour.
+    3  Weather  for PLACE in ~/.config/heymorgan/screen.env (else Morgan's `home`), from Open-Meteo, every quarter
+                hour.
     4  Status   her link to the server, her models, the Claude account the Oracle uses, and the Dot itself.
 
 On 3 or 4 she still listens; "Hey Morgan" brings her face back. Away from the server, her face shows it with
@@ -322,6 +323,31 @@ def watch_levels(m: Morgan, path: str) -> None:
         time.sleep(3)
 
 
+# ---------------------------------------------------------------- its own settings
+
+ENV = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "heymorgan", "screen.env")
+
+
+def settings() -> dict[str, str]:
+    """screen.env, read afresh each time it is asked: KEY=value a line, # for a note.
+
+        PLACE=Clinton, NJ      the weather's place: a town (", state" or ", country" to choose among the same name),
+                               or "lat, lon"; not set, Morgan's own `home`
+        UNITS=f                f or c; not set, Morgan's `weatherUnits`, else °F in the United States' time zones
+        PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
+    """
+    out: dict[str, str] = {}
+    try:
+        for line in open(ENV, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip().upper()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
 # ---------------------------------------------------------------- the weather
 
 SKY = {0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Cloudy", 45: "Fog", 48: "Freezing fog",
@@ -387,14 +413,15 @@ class Weather:
     def fetch(self) -> None:
         with self.m.lock:
             cfg = dict(self.m.config)
-        home = str(cfg.get("home") or "").strip()
+        mine = settings()
+        home = (mine.get("PLACE") or str(cfg.get("home") or "")).strip()
         if not home:
             with self.lock:
-                self.now, self.error = None, "No home is set for Morgan"
-            raise RuntimeError("no home")
+                self.now, self.error = None, "No place set (PLACE in screen.env)"
+            raise RuntimeError("No place set (PLACE in screen.env)")
         place = self.where(home)
         zone = str(cfg.get("timeZone") or "")
-        units = str(cfg.get("weatherUnits") or "auto")
+        units = (mine.get("UNITS") or str(cfg.get("weatherUnits") or "auto")).lower()
         f = units == "f" or (units == "auto" and (zone.startswith("America/") or zone.startswith("US/") or not zone))
         q = urllib.parse.urlencode({
             "latitude": f"{place['lat']:.3f}", "longitude": f"{place['lon']:.3f}", "timezone": "auto", "forecast_days": "1",
@@ -412,21 +439,31 @@ class Weather:
 
     @staticmethod
     def where(home: str) -> dict:
-        """Morgan's home: "lat, lon" as it is, or a place by name, found by Open-Meteo."""
-        parts = [x.strip() for x in home.split(",")]
+        """The place: "lat, lon" as it is, or a town found by Open-Meteo, as Morgan finds one (weather.mjs, geocode):
+        a hundred of its name asked for, those kept that what follows a comma names (a state, by name or postal
+        abbreviation, a county, a country), and of them the first with people counted — "Clinton, NJ", not Iowa's."""
+        parts = [x.strip() for x in home.split(",") if x.strip()]
         try:
             if len(parts) == 2:
                 return {"lat": float(parts[0]), "lon": float(parts[1]), "name": ""}
         except ValueError:
             pass
-        q = urllib.parse.urlencode({"name": parts[0], "count": "10", "language": "en", "format": "json"})
+        q = urllib.parse.urlencode({"name": parts[0], "count": "100", "language": "en", "format": "json"})
         found = json.load(urllib.request.urlopen(f"https://geocoding-api.open-meteo.com/v1/search?{q}", timeout=20)).get("results") or []
-        rest = " ".join(parts[1:]).lower()
-        best = next((r for r in found if rest and rest in f"{r.get('admin1', '')} {r.get('country', '')} {r.get('country_code', '')}".lower()),
-                    found[0] if found else None)
+        wants = [STATES.get(x.lower(), x.lower()) for x in parts[1:]]
+
+        def says(r: dict) -> list[str]:
+            return [x.lower() for x in (r.get("admin1"), r.get("admin2"), f"{r['admin2']} county" if r.get("admin2") else "",
+                                        r.get("country"), r.get("country_code")) if x]
+        named = [r for r in found if all(any(part == want or want in part for part in says(r)) for want in wants)]
+        best = next((r for r in named if r.get("population")), named[0] if named else None)
         if not best:
             raise RuntimeError(f"No place called {home}")
         return {"lat": best["latitude"], "lon": best["longitude"], "name": best["name"]}
+
+
+# US states by their postal abbreviations (weather.mjs's).
+STATES = {pair[:2].lower(): pair[3:].lower() for pair in "AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|DC District of Columbia|FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming".split("|")}
 
 
 # ---------------------------------------------------------------- the screens
@@ -540,8 +577,8 @@ class Screens:
         p.row(0, 159, 12)
         if not w:
             p.centered(50, err or "Asking...")
-            if "home" in err:
-                p.centered(64, "Ask to set Morgan's home")
+            if "PLACE" in err:
+                p.centered(64, "~/.config/heymorgan/screen.env")
             return p
         p.sprite(8, 22, ICONS[icon_for(w["code"])], 4)
         deg = f"{w['t']}°"
@@ -701,7 +738,7 @@ def main() -> None:
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     a.add_argument("--fb", default="/dev/fb0")
     a.add_argument("--socket", default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "heymorgan.sock"))
-    a.add_argument("--pins", default="16,20,21,26", help="the GPIO of buttons 1 to 4, in order")
+    a.add_argument("--pins", default=settings().get("PINS") or "16,20,21,26", help="the GPIO of buttons 1 to 4, in order")
     a.add_argument("--show", choices=["face", "muted", "weather", "status"], help="one screen, without Morgan's states")
     a.add_argument("--state", help="her face in this state")
     a.add_argument("--demo", action="store_true", help="every face in turn")
