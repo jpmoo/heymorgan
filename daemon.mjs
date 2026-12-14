@@ -1540,6 +1540,10 @@ async function fileTool(name, args) {
 
 let state = "idle"; // idle | listening | transcribing | thinking | consulting | speaking
 let muted = false; // this device's microphone, muted by its button (or `heymorgan mute`)
+// Asleep (1.22): the wake word is still listened for, but only "wake up" after it is taken; anything else is let go of,
+// unanswered and unrecorded. Set by a device's screen (its lights helper says "sleep" and "wake") or `sleep`.
+let asleep = false;
+const WAKE_UP = /\bwake\s*(?:up|y)\b|\bwakeup\b/i;
 let lightsHelper = null; // the helper that shows the state on a device's lights (startLights)
 const watchers = new Set();
 
@@ -4970,6 +4974,11 @@ const LEARN_VOICE = /^(please )?(learn|relearn|get to know|teach yourself|listen
 // The user's turn, from the microphone.
 function heard(text) {
   if (!text) return setState("idle");
+  // Asleep: "wake up" wakes her, and nothing else is answered, shown or kept.
+  if (asleep) {
+    if (WAKE_UP.test(text)) setAsleep(false);
+    return setState("idle");
+  }
   const plainly = words(text.replace(new RegExp(cfg.name, "gi"), "")).join(" ");
   if (LEARN_VOICE.test(plainly)) {
     emit({ type: "user", text });
@@ -5016,7 +5025,9 @@ async function checkWake(pcm, spotted = false) {
     // Another device in the room may have heard it too: the one that heard it best answers.
     if (!(await chosen(pcm))) return;
     emit({ type: "wake" });
+    // Asleep: no greeting, and whatever follows only checked for "wake up" (heard).
     if (command) heard(command);
+    else if (asleep) startActive(cfg.noSpeechSeconds);
     else acknowledge();
   } catch (error) {
     lostSpeech(error);
@@ -5141,7 +5152,7 @@ function handle(line, socket) {
   // A client answers what concerns its own microphone, speaker and voices,
   // and hands everything else to the server.
   if (ROLE === "client") {
-    const local = ["toggle", "speak", "watch", "voices", "forget-voice", "mute"].includes(command) || (command === "enroll" && !rest.includes("--device"))
+    const local = ["toggle", "speak", "watch", "voices", "forget-voice", "mute", "sleep"].includes(command) || (command === "enroll" && !rest.includes("--device"))
       || (command === "admin" && /"op"\s*:\s*"(voices|client)\./.test(line))
       // The voices to choose from are where speech is made; a preview is heard here, wherever it is made.
       || (command === "admin" && /"op"\s*:\s*"voice\./.test(line) && (!onBrain("tts") || /"op"\s*:\s*"voice\.preview"/.test(line)));
@@ -5167,6 +5178,10 @@ function handle(line, socket) {
       // mute [on | off]: this device's microphone, as the button's hold does.
       setMuted(rest[0] === "off" ? false : rest[0] === "on" ? true : !muted);
       return reply({ ok: true, muted });
+    case "sleep":
+      // sleep [on | off] (1.22): only "wake up", after the wake word, is answered, and that by waking.
+      setAsleep(rest[0] === "off" ? false : rest[0] === "on" ? true : !asleep);
+      return reply({ ok: true, asleep });
     case "toggle":
       // While listening: send what has been said so far, or give up if nothing has.
       if (!active) startActive(cfg.noSpeechSeconds);
@@ -5462,7 +5477,7 @@ function handle(line, socket) {
     case "status":
       return reply({
         ok: true, state, name: cfg.name, model: cfg.ollama.model, oracle: cfg.oracle.model,
-        ...speechStatus(), wakeWord: cfg.wakeWord, wakeEngine: spot ? "spotter" : "transcribe", muted, interviewing, incognito, memoryHeld: heldForDemo(), mcpTools: mcpTools.map((tool) => tool.function.name), topics: topics().map((topic) => topic.name),
+        ...speechStatus(), wakeWord: cfg.wakeWord, wakeEngine: spot ? "spotter" : "transcribe", muted, asleep, interviewing, incognito, memoryHeld: heldForDemo(), mcpTools: mcpTools.map((tool) => tool.function.name), topics: topics().map((topic) => topic.name),
       });
     case "watch":
       watchers.add(socket);
@@ -6296,7 +6311,7 @@ async function clientCommand(command, rest, line, reply) {
   if (command === "status" && answer?.ok) {
     // The server's state, with what this client hears and speaks with.
     Object.assign(answer, { role: "client", server: CLIENT.server, device: CLIENT.device ?? hostname(), ...speechStatus(), wakeWord: cfg.wakeWord,
-      wakeEngine: spot ? "spotter" : "transcribe", muted, wakeLevel: lastWakeLevel, micOffset: Number(cfg.micOffset) || 0 });
+      wakeEngine: spot ? "spotter" : "transcribe", muted, asleep, wakeLevel: lastWakeLevel, micOffset: Number(cfg.micOffset) || 0 });
   }
   if (answer?.ok === false && ["say", "type", "ask"].includes(command)) cannotReach(answer.error, command === "say");
   return reply(answer ?? { ok: false, error: "no answer" });
@@ -6407,10 +6422,11 @@ if (BRAIN) connectMcpServers();
 // A device with lights and a button of its own (a Pi in a speaker, with the
 // Voice Bonnet: pi/lights.py) has a helper, the `lights` setting, that is told
 // Morgan's state, one word a line: idle, listening, transcribing, thinking,
-// consulting, speaking, muted, or offline (away from its brain). It says
+// consulting, speaking, muted, asleep, or offline (away from its brain). It says
 // "press" when the button is pressed, and "hold" when it is held: a press
 // starts listening, or stops an answer; a hold mutes the microphone, or
-// unmutes it.
+// unmutes it. A screen says "sleep" and "wake" (1.22): asleep, only "wake up"
+// after the wake word is answered, by waking, and "asleep" is no longer told.
 
 function startLights() {
   if (!DESK || !cfg.lights) return;
@@ -6426,6 +6442,8 @@ function startLights() {
     for (const line of lines.map((entry) => entry.trim())) {
       if (line === "press") pressed();
       else if (line === "hold") setMuted(!muted);
+      else if (line === "sleep") setAsleep(true);
+      else if (line === "wake") setAsleep(false);
     }
   });
   helper.on("error", (error) => console.error(`lights: ${error.message}`));
@@ -6440,7 +6458,7 @@ function startLights() {
 
 function showLights() {
   if (!lightsHelper) return;
-  const shown = muted ? "muted" : ROLE === "client" && !homeLink ? "offline" : state;
+  const shown = muted ? "muted" : ROLE === "client" && !homeLink ? "offline" : asleep ? "asleep" : state;
   lightsHelper.stdin.write(`${shown}\n`);
 }
 
@@ -6448,6 +6466,15 @@ const nobody = { end() {}, write() {} };
 function pressed() {
   if (muted) return setMuted(false);
   handle(busy() || active ? "stop" : "toggle", nobody);
+}
+
+function setAsleep(on) {
+  if (asleep === Boolean(on)) return;
+  asleep = Boolean(on);
+  if (asleep) stopActive();
+  emit({ type: "asleep", on: asleep });
+  showLights();
+  console.error(`sleep: ${asleep ? "asleep, listening only for wake up" : "awake"}`);
 }
 
 function setMuted(on) {

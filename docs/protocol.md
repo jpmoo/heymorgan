@@ -1,10 +1,15 @@
 # Morgan's client protocol
 
-**Version 1.21**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.22**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.22** (2026-12-14): `sleep [on|off]`, a device asleep: its wake word is
+  still listened for, but what follows it is answered only if it is "wake up",
+  and then by waking; anything else is let go of, unanswered and unrecorded. A
+  lights helper says "sleep" and "wake", and is told "asleep" while it is. The
+  `asleep` event, and `asleep` in `status`.
 - **1.21** (2026-12-14): `meeting <json>`, a meeting while it goes on, for a
   panel beside the user's notes: `follow` keeps running notes by section, says
   what is worth interrupting for, and which agenda items have come up; `ask`
@@ -315,6 +320,7 @@ conversation that was nothing else); `recent` and `threads` do not.
 
 | Command | Reply |
 |---|---|
+| `sleep [on\|off]` | A device asleep, or awake (1.22); no argument flips it. Asleep, the wake word is still listened for, but no greeting is given and what is said after it is only checked for "wake up": said, the device wakes (`asleep` `{ on: false }`); anything else is dropped, not answered, shown or kept. Answered by the device itself. | `{ ok, asleep }` |
 | `reminders` | `{ ok, now, reminders: [{ id, at, text, made, when }] }`, soonest first. `now` (1.10) is the answering machine's clock, which `at` and `made` are on: time left is `at - now`, not `at` less a client's own clock. `text` is empty for a bare timer; `when` is a phrase such as "at 3:15 PM today (in 20 minutes)". |
 | `status` | `{ ok, state, name, model, oracle, stt, tts, wakeWord, wakeEngine, voice, engine, interviewing, mcpTools: [name…], topics: [name…] }`. `name` is Morgan's name; `model` and `oracle` the chat model's and the Oracle's; `stt` and `tts` whether speech in and out are configured; `wakeWord` the phrase or `null`; `wakeEngine` is `spotter` or `transcribe`; `engine` is `kokoro` or `piper`, and `voice` that engine's voice. `speech` (1.11) is where this machine's speech is done: `brain`, `here`, or, for a brain, `service` (a speech service does it). `muted` (1.11) is the device's microphone. A device daemon adds `role: "client"`, `server` and `device`, and answers `stt`, `tts`, `voice` and `engine` from what its brain offers when the brain does its speech, `wakeWord` and `wakeEngine` for itself (§5). |
 | `describe <json>` | `{ "image": "<base64>", "question"?: "…" }`: the picture described by the model that looks — what it is, what it shows, any text in it word for word. Or `{ "text": "…", "name"?: "…", "what"?: "file" \| "project" }`: a file's words described in two or three sentences by the chat model — what it is and what it is about; with `"what": "project"`, a project's tasks, done and to do, described as what the project is for and covers (1.9). Nothing is said, kept, remembered or recorded. A client hands it to the server. | `{ ok, text, model, what }` (`what` from 1.9), or `{ ok: false, error }` |
@@ -342,6 +348,7 @@ missed while not connected is gone (use `recent` to catch up on the record).
 | `voice` | `name` (or `null`), `score` | A voice check, when only known voices are listened to: whose voice it was, and whether it passed (`name` is `null` if not). |
 | `enroll` | `name`, then `count` and `want`, or `cancelled: true`, or `saved` (1.11: `shared`, `device` or `here`) | A sample of a voice being taught was taken, the teaching was stopped, or the voice was kept. |
 | `muted` | `on` (1.11) | The device's microphone was muted or unmuted (its button, or `mute`). |
+| `asleep` | `on` (1.22) | The device went to sleep or woke (`sleep`, its screen, or "wake up" said after the wake word). |
 | `user` | `text`, `at`, `when` | What the user said or typed, as Morgan took it. Attached files are listed after the text, each on a line starting "📎 ". |
 | `kind` | `kind`, and any of `follows`, `lookup`, `sum`, `oracle`, `change`, `reminder`, `keep`, `look`, `earlier`, `files` that are true | How the turn was sorted. Diagnostic; not meant for display. |
 | `partial` | `text` | The answer so far, as the model writes it, at most every 120 ms. Each replaces the last; it is not a delta. |

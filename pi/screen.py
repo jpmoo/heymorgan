@@ -4,8 +4,9 @@
 """Morgan on a small screen with four buttons beside it (Argon's POD: 320x240), in phosphor green on black.
 
 A `lights` helper (daemon.mjs, startLights), as lights.py is: Morgan starts it, keeps it running, and tells it its
-state, one word a line on stdin (idle, listening, transcribing, thinking, consulting, speaking, muted, offline). It
-answers "hold" on stdout to mute Morgan's microphone or unmute it. It watches Morgan's socket too, for how loud Morgan
+state, one word a line on stdin (idle, listening, transcribing, thinking, consulting, speaking, muted, asleep,
+offline). It answers "sleep" and "wake" on stdout (protocol 1.22): asleep, she still listens for her wake word, but
+answers only "wake up", by waking. It watches Morgan's socket too, for how loud Morgan
 is speaking (`level`, protocol §3), so the mouth moves with the voice.
 
 The buttons choose the screen:
@@ -13,7 +14,7 @@ The buttons choose the screen:
     1  Morgan   her face, listening. Idle, a smile that blinks and glances; listening, eyes wide and your loudness
                 beneath; thinking, eyes looking about and an antenna sending (quicker when she consults the Oracle);
                 speaking, happy eyes and a mouth as open as her voice is loud.
-    2  Muted    her eyes closed, dozing: the microphone is off while this is shown, and only while it is.
+    2  Asleep   her eyes closed, dozing: she listens only for "Hey Morgan, wake up", and wakes to 1 when she hears it.
     3  Weather  for PLACE in ~/.config/heymorgan/screen.env (else Morgan's `home`), from Open-Meteo, every quarter
                 hour.
     4  Status   her link to the server, her models, the Claude account the Oracle uses, and the Dot itself.
@@ -278,6 +279,7 @@ class Morgan:
         self.state = "idle"
         self.since = time.monotonic()
         self.muted = False
+        self.asleep = False
         self.level = {"morgan": (0.0, 0.0), "user": (0.0, 0.0)}
         self.status: dict = {}
         self.account = ""
@@ -288,6 +290,10 @@ class Morgan:
 
     def set_state(self, s: str) -> None:
         with self.lock:
+            if s == "asleep":
+                self.asleep = True
+                return
+            self.asleep = False
             if s == "muted":
                 self.muted = True
                 return
@@ -388,6 +394,7 @@ def settings() -> dict[str, str]:
         UNITS=f                f or c; not set, Morgan's `weatherUnits`, else °F in the United States' time zones
         PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
         SWIPE=reverse          a swipe the other way round, if the panel has it so
+        TOUCH_LOG=1            each touch said in Morgan's log: where it began and ended, and what it was taken for
         COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
     """
     out: dict[str, str] = {}
@@ -551,8 +558,8 @@ class Screens:
         self.choose(self.shown)
 
     def choose(self, n: int) -> None:
-        """A button, or a tap on its screen: that screen, and Morgan muted on 2 and only on 2. Its own button again (a
-        tap): on 1 a surprised face for a moment, on 2 her face again (unmuted), on 3 the five days or now again, on 4
+        """A button, or a tap on its screen: that screen, and Morgan asleep on 2 and only on 2. Its own button again (a
+        tap): on 1 a surprised face for a moment, on 2 her face again (awake), on 3 the five days or now again, on 4
         the next color."""
         again = n == self.shown
         if again and n == self.MUTED:
@@ -574,9 +581,9 @@ class Screens:
             self.waking_since = time.monotonic()
         self.shown, self.chosen_at = n, time.monotonic()
         with self.m.lock:
-            muted = self.m.muted
-        if (n == self.MUTED) != muted:
-            self.say("hold")
+            asleep = self.m.asleep
+        if (n == self.MUTED) != asleep:
+            self.say("sleep" if n == self.MUTED else "wake")
 
     def draw(self, now: float) -> Picture:
         p = self.picture(now)
@@ -585,12 +592,12 @@ class Screens:
 
     def picture(self, now: float) -> Picture:
         with self.m.lock:
-            state, since, muted, woke = self.m.state, self.m.since, self.m.muted, self.m.woke
+            state, since, muted, woke, asleep = self.m.state, self.m.since, self.m.muted, self.m.woke, self.m.asleep
         # Woken on the weather or the status: her face again, for the conversation.
         if self.shown in (self.WEATHER, self.STATUS) and (woke > self.chosen_at or state in ("listening", "thinking", "consulting", "speaking", "transcribing")):
             self.shown = self.FACE
-        if self.shown == self.MUTED and not muted and now - self.chosen_at > 3:
-            # Unmuted another way (a voice command, her own settings): her face again, waking.
+        if self.shown == self.MUTED and not asleep and now - self.chosen_at > 3:
+            # Woken by voice ("Hey Morgan, wake up"): her face again, waking.
             self.shown, self.waking_since = self.FACE, now
         if self.shown == self.WEATHER:
             return self.weather(now)
@@ -868,6 +875,10 @@ def buttons(pins: list[int], pressed) -> None:
                     pressed(pins.index(ev.line_offset) + 1)
 
 
+# How far a finger goes (the panel's raw units, 0 to 4095 across) to be a swipe, and how little to be a tap.
+SWIPE_MIN, TAP_MAX = 1000, 300
+
+
 def touches(screens: "Screens") -> None:
     """The panel's touch (an ADS7846, resistive: a press, not a brush): a short touch that hardly moves is a tap; one
     that goes a quarter of the way across, a swipe. Which way across is the panel's to say: SWIPE=reverse in
@@ -894,13 +905,20 @@ def touches(screens: "Screens") -> None:
                 # The way the finger went most: across, by the panel's own reckoning (swapxy).
                 moved = {k: last.get(k, 0) - first.get(k, 0) for k in (0, 1)}
                 axis = max(moved, key=lambda k: abs(moved[k]))
-                if abs(moved[axis]) > 1000:
-                    step = 1 if moved[axis] > 0 else -1
+                took = time.monotonic() - start
+                what = "nothing"
+                if abs(moved[axis]) > SWIPE_MIN:
+                    # Towards lower numbers on the panel's own axis moves on: the other way from the first guess.
+                    step = 1 if moved[axis] < 0 else -1
                     if settings().get("SWIPE", "").lower() == "reverse":
                         step = -step
+                    what = f"swipe {step:+d}"
                     screens.swipe(step)
-                elif abs(moved[0]) < 300 and abs(moved[1]) < 300 and time.monotonic() - start < 0.8:
+                elif abs(moved[0]) < TAP_MAX and abs(moved[1]) < TAP_MAX and took < 0.8:
+                    what = "tap"
                     screens.tap()
+                if settings().get("TOUCH_LOG"):
+                    print(f"screen: touch {first} -> {last}, moved {moved}, {took:.2f} s: {what}", file=sys.stderr, flush=True)
 
 
 def main() -> None:
