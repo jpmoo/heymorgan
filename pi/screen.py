@@ -676,7 +676,8 @@ class Screens:
         # Zs drifting up and away, one after another.
         for k in range(2):
             phase = (now / 2.4 + k / 2) % 1
-            p.sprite(24 + int(phase * 4), 6 - int(phase * 6), Z_BIG if k == 0 else Z_SMALL)
+            # Ten rows up, half a cycle apart: five rows between them, so always a row clear.
+            p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL)
         return p
 
     # ---- 3: the weather
