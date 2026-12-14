@@ -909,6 +909,9 @@ def buttons(pins: list[int], pressed) -> None:
 
 # How far a finger goes (the panel's raw units, 0 to 4095 across) to be a swipe, and how little to be a tap.
 SWIPE_MIN, TAP_MAX = 1000, 300
+# A tap lasts at least this long: shorter is the panel bouncing (0.02 to 0.04 s, as it was measured). And for this long
+# after a swipe, a touch is the swipe's end bouncing, not one of its own.
+TAP_LEAST, BOUNCE = 0.06, 0.4
 
 
 def touches(screens: "Screens") -> None:
@@ -921,7 +924,7 @@ def touches(screens: "Screens") -> None:
         return
     size = struct.calcsize("llHHi")
     with open(f"/dev/input/{name}", "rb") as dev:
-        down, start, at, first, last = False, 0.0, {}, {}, {}
+        down, start, at, first, last, swiped = False, 0.0, {}, {}, {}, 0.0
         while True:
             _s, _us, kind, code, value = struct.unpack("llHHi", dev.read(size))
             if kind == 3 and code in (0, 1):  # where (ABS_X, ABS_Y)
@@ -941,17 +944,20 @@ def touches(screens: "Screens") -> None:
                     continue
                 # The way the finger went most: across, by the panel's own reckoning (swapxy).
                 moved = {k: last.get(k, 0) - first.get(k, 0) for k in (0, 1)}
-                axis = max(moved, key=lambda k: abs(moved[k]))
                 took = time.monotonic() - start
                 what = "nothing"
-                if abs(moved[axis]) > SWIPE_MIN:
-                    # A swipe left (towards lower numbers, on this panel as turned) moves on to the next screen.
-                    step = 1 if moved[axis] < 0 else -1
+                if time.monotonic() - swiped < BOUNCE:
+                    # The panel lets go for a moment as a swipe ends, and is touched again: no tap, that.
+                    what = "bounce"
+                elif abs(moved[0]) > SWIPE_MIN and abs(moved[0]) > 1.5 * abs(moved[1]):
+                    # Across only (X, as the panel is turned). A swipe left, towards lower numbers, moves on to the next.
+                    step = 1 if moved[0] < 0 else -1
                     if settings().get("SWIPE", "").lower() == "reverse":
                         step = -step
                     what = f"swipe {step:+d}"
+                    swiped = time.monotonic()
                     screens.by_hand(lambda: screens.swipe(step))
-                elif abs(moved[0]) < TAP_MAX and abs(moved[1]) < TAP_MAX and took < 0.8:
+                elif abs(moved[0]) < TAP_MAX and abs(moved[1]) < TAP_MAX and TAP_LEAST <= took < 0.8:
                     what = "tap"
                     screens.by_hand(screens.tap)
                 if settings().get("TOUCH_LOG"):
