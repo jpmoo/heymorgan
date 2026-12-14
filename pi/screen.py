@@ -626,7 +626,8 @@ class Screens:
         self.dark = False
         self.off_after = (0.0, 60.0)  # when SCREEN_OFF was last read, and what it said
         self.style = "emoticon"  # FACE: her face as an emoticon, or "pixel"
-        self.quirk, self.quirk_until = "", 0.0  # a wink or a tongue out, now and then
+        self.quirk, self.quirk_until = "", 0.0  # a wink, now and then
+        self.look, self.look_until, self.next_look = 0, 0.0, time.monotonic() + random.uniform(4, 10)  # a glance aside
         self.next_quirk = time.monotonic() + random.uniform(15, 35)
         self.waking_since = -10.0  # coming from screen 2: waking up
         self.days = False  # the weather's five days, not now
@@ -803,6 +804,11 @@ class Screens:
             self.again = not self.again and random.random() < 0.2
             self.next_blink = now + (0.25 if self.again else random.uniform(2.5, 7))
         blinking = now >= self.next_blink
+        # A glance to one side and back: every so often idle, oftener while she talks.
+        if state in ("idle", "speaking") and now >= self.next_look:
+            self.look, self.look_until = random.choice((-1, 1)), now + random.uniform(0.7, 1.5)
+            self.next_look = now + (random.uniform(1.5, 4) if state == "speaking" else random.uniform(6, 14))
+        look = self.look if now < self.look_until and state in ("idle", "speaking") else 0
         if state == "idle":
             if now >= self.next_smile:
                 # Between her two gentler smiles only.
@@ -816,7 +822,7 @@ class Screens:
             if quirk == "wink":
                 emoticon(p, "wink", SMILES[min(1, self.depth)])
             else:
-                emoticon(p, "blink" if blinking else "eyes", SMILES[min(1, self.depth)])
+                emoticon(p, "blink" if blinking else "eyes", SMILES[min(1, self.depth)], dx=look)
         elif state == "listening":
             # Listening: her mouth shut, a short straight line.
             emoticon(p, "blink" if blinking else "eyes", "flat")
@@ -830,7 +836,7 @@ class Screens:
             # A big O and a little o in turn: by how loud she is, or at a talking pace where that is not known.
             loud = self.m.loud("morgan", 0.3)
             big = (int(t / 0.18) % 2 == 0) if loud is None else loud > 0.3
-            emoticon(p, "blink" if blinking else "eyes", "oh" if big else "o")
+            emoticon(p, "blink" if blinking else "eyes", "oh" if big else "o", dx=look)
         elif state == "muted":
             p.dim = True
             emoticon(p, "eyes", "zip")
