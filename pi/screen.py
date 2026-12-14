@@ -272,23 +272,52 @@ EMO = {
     "eyes": FONT[":"], "blink": [0x00, 0x00, 0x36, 0x00, 0x00], "wink": FONT[";"], "shut": [0x00, 0x00, 0x7F, 0x00, 0x00],
     "crossed": FONT["X"],
     "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
-    "tongue": FONT["P"], "hmm": FONT["/"], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
+    "tongue": FONT["P"], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
 }
 SMILES = ("smile0", "smile1", "grin")
 
 
-def emoticon(p: Picture, eyes: str, mouth: str, x: int = 7, y: int = 4) -> None:
-    """Eyes and a mouth, side by side as typed: ":)" turned on its side, each dot two blocks. The eyes keep their place
-    whatever they are; the mouth's first dot comes two dots after where open eyes end, whatever its shape."""
-    def put(cols: list[int], at: int) -> None:
+def emoticon(p: Picture, eyes: str | None, mouth: str, x: int = 9, y: int = 1, dx: int = 0) -> None:
+    """Eyes and a mouth as typed, ":)", then turned a quarter clockwise to stand upright: the eyes on top, the mouth
+    beneath. Each dot is two blocks. The eyes keep their place whatever they are; the mouth's first dot comes two dots
+    below where open eyes end, whatever its shape. `eyes` None: drawn by whoever called. `dx`: the eyes looking aside."""
+    def put(cols: list[int], down: int, aside: int = 0) -> None:
         for c, bits in enumerate(cols):
             for r in range(7):
                 if bits >> r & 1:
-                    p.box(at + c * 2, y + r * 2, 2, 2)
-    put(EMO[eyes], x)
+                    # Typed (column c, row r) turned clockwise: across 6 - r, down c.
+                    p.box(x + (6 - r + aside) * 2, y + (down + c) * 2, 2, 2)
+    if eyes:
+        put(EMO[eyes], 0, dx)
     cols = EMO[mouth]
     first = next((c for c, bits in enumerate(cols) if bits), 0)
-    put(cols, x + (5 - first) * 2)
+    # Under the middle of the eyes (rows 1 to 5, as typed), whichever rows of its cell the glyph is drawn in.
+    rows = [r for bits in cols for r in range(7) if bits >> r & 1] or [3]
+    put(cols, 5 - first, round(3 - (min(rows) + max(rows)) / 2) * -1)
+
+
+def sleeping_eyes(p: Picture, x: int = 9, y: int = 1) -> None:
+    """Shut, peacefully: each eye a little arc, its ends up, where open eyes stand (blocks, not dots: finer)."""
+    for left in (x + 1, x + 7):
+        p.sprite(left, y + 3, ["#   #", "## ##", " ### "])
+
+
+def snoring(p: Picture, x: int = 9, y: int = 1) -> None:
+    """A small round mouth, asleep."""
+    p.sprite(x + 5, y + 11, [" ## ", "#  #", "#  #", " ## "])
+
+
+def bubbles(p: Picture, n: int) -> None:
+    """Thought bubbles rising to the upper right: the first `n` (0 to 3) of small, middling, large."""
+    if n >= 1:
+        p.box(24, 9, 1, 1)
+    if n >= 2:
+        p.box(26, 5, 2, 2)
+    if n >= 3:
+        p.row(29, 30, 0)
+        p.box(28, 1, 1, 2)
+        p.box(31, 1, 1, 2)
+        p.row(29, 30, 3)
 
 
 Z_BIG = ["####", "  # ", " #  ", "####"]
@@ -746,13 +775,17 @@ class Screens:
         """Her face as an old emoticon: ":)" and its kin, blinking."""
         p = Picture(10, 1)
         if now < self.surprised_until:
-            emoticon(p, "eyes", "oh")
+            # Tapped: her tongue out at you.
+            emoticon(p, "eyes", "tongue")
             return p
         waking = now - self.waking_since
         if waking < 1.5:
             # Eyes shut, open, a blink, and a smile.
-            eyes = "shut" if waking < 0.5 else "blink" if 0.95 <= waking < 1.1 else "eyes"
-            emoticon(p, eyes, "smile0" if waking < 1.1 else "smile1")
+            if waking < 0.5:
+                sleeping_eyes(p)
+                emoticon(p, None, "smile0")
+            else:
+                emoticon(p, "blink" if 0.95 <= waking < 1.1 else "eyes", "smile0" if waking < 1.1 else "smile1")
             return p
         if now >= self.next_blink + 0.15:
             self.again = not self.again and random.random() < 0.2
@@ -777,14 +810,15 @@ class Screens:
             emoticon(p, "blink" if blinking else "eyes", "o")
             meter(p, self.m.loud("user", 0.5) or 0.0)
         elif state in ("thinking", "transcribing", "consulting"):
+            # Eyes up and aside, towards her thoughts; a mouth gone to one side; bubbles rising, one by one.
             quick = state == "consulting"
-            emoticon(p, "blink" if blinking else "eyes", "hmm" if int(t / (0.4 if quick else 0.8)) % 2 == 0 else "hmm2")
-            for i in range(int(t / (0.25 if quick else 0.45)) % 4):
-                p.box(11 + 4 * i, 20, 2, 2)
+            emoticon(p, "blink" if blinking else "eyes", "hmm", dx=1)
+            bubbles(p, int(t / (0.3 if quick else 0.6)) % 4)
         elif state == "speaking":
+            # A big O and a little o in turn: by how loud she is, or at a talking pace where that is not known.
             loud = self.m.loud("morgan", 0.3)
-            level = (0.5 + 0.5 * math.sin(t * 11)) if loud is None else min(1.0, loud * 1.6)
-            emoticon(p, "blink" if blinking else "eyes", "smile1" if level < 0.2 else "grin" if level < 0.55 else "oh")
+            big = (int(t / 0.18) % 2 == 0) if loud is None else loud > 0.3
+            emoticon(p, "blink" if blinking else "eyes", "oh" if big else "o")
         elif state == "muted":
             p.dim = True
             emoticon(p, "eyes", "zip")
@@ -797,7 +831,8 @@ class Screens:
 
     def asleep_emoticon(self, now: float) -> Picture:
         p = Picture(10, 1, dim=True)
-        emoticon(p, "shut", "smile0", x=4)
+        sleeping_eyes(p)
+        snoring(p)
         for k in range(2):
             phase = (now / 2.4 + k / 2) % 1
             p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL)
