@@ -272,12 +272,16 @@ EMO = {
     "eyes": FONT[":"], "blink": [0x00, 0x00, 0x36, 0x00, 0x00], "wink": FONT[";"], "shut": [0x00, 0x00, 0x7F, 0x00, 0x00],
     "crossed": FONT["X"],
     "smile0": [0x00, 0x22, 0x1C, 0x00, 0x00], "smile1": FONT[")"], "grin": FONT["D"], "oh": FONT["O"], "o": FONT["o"],
-    "tongue": FONT["P"], "flat": [0x1C, 0x00, 0x00, 0x00, 0x00], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
+    "tongue": [0x3E, 0x1C, 0x08, 0x00, 0x00], "flat": [0x1C, 0x00, 0x00, 0x00, 0x00], "hmm": [0x30, 0x0E, 0x00, 0x00, 0x00], "hmm2": FONT["\\"], "frown": FONT["("], "zip": FONT["X"],
 }
 SMILES = ("smile0", "smile1", "grin")
 
 
-def emoticon(p: Picture, eyes: str | None, mouth: str, x: int = 9, y: int = 1, dx: int = 0) -> None:
+# Where her face's top is: a usual face (eyes and a smile) in the middle of the screen, eyes not moving whatever the mouth.
+FACE_TOP = 3
+
+
+def emoticon(p: Picture, eyes: str | None, mouth: str, x: int = 9, y: int = FACE_TOP, dx: int = 0) -> None:
     """Eyes and a mouth as typed, ":)", then turned a quarter clockwise to stand upright: the eyes on top, the mouth
     beneath. Each dot is two blocks. The eyes keep their place whatever they are; the mouth's first dot comes two dots
     below where open eyes end, whatever its shape. `eyes` None: drawn by whoever called. `dx`: the eyes looking aside."""
@@ -296,13 +300,13 @@ def emoticon(p: Picture, eyes: str | None, mouth: str, x: int = 9, y: int = 1, d
     put(cols, 5 - first, round(3 - (min(rows) + max(rows)) / 2) * -1)
 
 
-def sleeping_eyes(p: Picture, x: int = 9, y: int = 1) -> None:
+def sleeping_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """Shut, peacefully: each eye a little arc, its ends up, where open eyes stand (blocks, not dots: finer)."""
     for left in (x + 1, x + 7):
         p.sprite(left, y + 3, ["#   #", "## ##", " ### "])
 
 
-def snoring(p: Picture, x: int = 9, y: int = 1) -> None:
+def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """A small round mouth, asleep."""
     p.sprite(x + 5, y + 11, [" ## ", "#  #", "#  #", " ## "])
 
