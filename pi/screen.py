@@ -231,6 +231,18 @@ def mouth_small(p: Picture) -> None:
     p.row(14, 17, 17)
 
 
+def eyes_wide(p: Picture) -> None:
+    for e in EYES:
+        p.box(e - 2, 4, 5, 6)
+
+
+def mouth_oh(p: Picture) -> None:
+    p.row(14, 17, 14)
+    p.box(13, 15, 1, 3)
+    p.box(18, 15, 1, 3)
+    p.row(14, 17, 18)
+
+
 def mouth_flat(p: Picture, dx: int = 0) -> None:
     p.row(12 + dx, 19 + dx, 16)
 
@@ -375,6 +387,7 @@ def settings() -> dict[str, str]:
                                or "lat, lon"; not set, Morgan's own `home`
         UNITS=f                f or c; not set, Morgan's `weatherUnits`, else °F in the United States' time zones
         PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
+        SWIPE=reverse          a swipe the other way round, if the panel has it so
         COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
     """
     out: dict[str, str] = {}
@@ -465,9 +478,9 @@ class Weather:
         units = (mine.get("UNITS") or str(cfg.get("weatherUnits") or "auto")).lower()
         f = units == "f" or (units == "auto" and (zone.startswith("America/") or zone.startswith("US/") or not zone))
         q = urllib.parse.urlencode({
-            "latitude": f"{place['lat']:.3f}", "longitude": f"{place['lon']:.3f}", "timezone": "auto", "forecast_days": "1",
+            "latitude": f"{place['lat']:.3f}", "longitude": f"{place['lon']:.3f}", "timezone": "auto", "forecast_days": "5",
             "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
-            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
             "temperature_unit": "fahrenheit" if f else "celsius", "wind_speed_unit": "mph" if f else "kmh"})
         got = json.load(urllib.request.urlopen(f"https://api.open-meteo.com/v1/forecast?{q}", timeout=20))
         cur, day = got["current"], got["daily"]
@@ -476,7 +489,10 @@ class Weather:
             self.now = {"t": round(cur["temperature_2m"]), "feels": round(cur["apparent_temperature"]),
                         "code": int(cur["weather_code"]), "wind": round(cur["wind_speed_10m"]), "windu": "mph" if f else "km/h",
                         "hi": round(day["temperature_2m_max"][0]), "lo": round(day["temperature_2m_min"][0]),
-                        "rain": day["precipitation_probability_max"][0], "at": time.strftime("%-I:%M %p")}
+                        "rain": day["precipitation_probability_max"][0], "at": time.strftime("%-I:%M %p"),
+                        "days": [{"day": time.strftime("%a", time.strptime(d, "%Y-%m-%d")), "code": int(c or 0), "hi": round(hi), "lo": round(lo),
+                                  "rain": r or 0} for d, c, hi, lo, r in zip(day["time"], day["weather_code"], day["temperature_2m_max"],
+                                                                         day["temperature_2m_min"], day["precipitation_probability_max"])]}
 
     @staticmethod
     def where(home: str) -> dict:
@@ -523,15 +539,39 @@ class Screens:
         self.depth = 1  # how deep the smile is, and when it may change
         self.next_smile = time.monotonic() + random.uniform(3, 8)
         self.color = chosen_color()
+        self.surprised_until = 0.0
+        self.waking_since = -10.0  # coming from screen 2: waking up
+        self.days = False  # the weather's five days, not now
+
+    def swipe(self, step: int) -> None:
+        """A swipe: the next screen, or the one before, round and round."""
+        self.choose((self.shown - 1 + step) % 4 + 1)
+
+    def tap(self) -> None:
+        self.choose(self.shown)
 
     def choose(self, n: int) -> None:
-        """A button: that screen, and Morgan muted on 2 and only on 2. Button 4 again on the status: the next color."""
-        if n == self.STATUS and self.shown == self.STATUS:
+        """A button, or a tap on its screen: that screen, and Morgan muted on 2 and only on 2. Its own button again (a
+        tap): on 1 a surprised face for a moment, on 2 her face again (unmuted), on 3 the five days or now again, on 4
+        the next color."""
+        again = n == self.shown
+        if again and n == self.MUTED:
+            # Woken: her face, listening again.
+            n, again = self.FACE, False
+        if again and n == self.FACE:
+            self.surprised_until = time.monotonic() + 1.6
+        elif again and n == self.WEATHER:
+            self.days = not self.days
+        elif again and n == self.STATUS:
             self.color = ORDER[(ORDER.index(self.color) + 1) % len(ORDER)] if self.color in ORDER else ORDER[0]
             keep_color(self.color)
-        elif n == self.STATUS:
+        if n == self.STATUS and not again:
             # Asked afresh as it is opened, not up to half a minute old.
             self.m.ask_now.set()
+        if n == self.WEATHER and not again:
+            self.days = False
+        if self.shown == self.MUTED and n == self.FACE:
+            self.waking_since = time.monotonic()
         self.shown, self.chosen_at = n, time.monotonic()
         with self.m.lock:
             muted = self.m.muted
@@ -550,8 +590,8 @@ class Screens:
         if self.shown in (self.WEATHER, self.STATUS) and (woke > self.chosen_at or state in ("listening", "thinking", "consulting", "speaking", "transcribing")):
             self.shown = self.FACE
         if self.shown == self.MUTED and not muted and now - self.chosen_at > 3:
-            # Unmuted another way (a voice command, her own settings): her face again.
-            self.shown = self.FACE
+            # Unmuted another way (a voice command, her own settings): her face again, waking.
+            self.shown, self.waking_since = self.FACE, now
         if self.shown == self.WEATHER:
             return self.weather(now)
         if self.shown == self.STATUS:
@@ -564,6 +604,27 @@ class Screens:
 
     def face(self, now: float, state: str, t: float) -> Picture:
         p = Picture(10, 1)
+        if now < self.surprised_until:
+            eyes_wide(p)
+            mouth_oh(p)
+            return p
+        waking = now - self.waking_since
+        if waking < 1.5:
+            # Asleep, eyes half open, open, a blink, and her smile.
+            if waking < 0.35:
+                eyes_asleep(p)
+            elif waking < 0.6:
+                for e in EYES:
+                    p.box(e - 1, 8, 3, 2)
+            elif waking < 0.95 or waking >= 1.1:
+                eyes_open(p)
+            else:
+                eyes_shut(p)
+            if waking < 0.6:
+                mouth_flat(p)
+            else:
+                smile(p, 0 if waking < 1.1 else 1)
+            return p
         if state == "idle":
             if now >= self.next_blink + 0.15:
                 # Now and then two blinks together.
@@ -624,6 +685,8 @@ class Screens:
         p = Picture(2, 0)
         with self.w.lock:
             w, err, place = self.w.now, self.w.error, self.w.place
+        if w and self.days and w.get("days"):
+            return self.five_days(p, w, place)
         p.text(4, 3, "WEATHER")
         if place:
             p.text(160 - 4 - 6 * min(len(place), 18), 3, place[:18])
@@ -642,6 +705,20 @@ class Screens:
         p.text(4, 92, f"H {w['hi']}°  L {w['lo']}°")
         p.text(4, 102, f"Rain {w['rain']}%  Wind {w['wind']} {w['windu']}")
         p.text(4, 112, f"as of {w['at']}")
+        return p
+
+    def five_days(self, p: Picture, w: dict, place: str) -> Picture:
+        p.text(4, 3, "5 DAYS")
+        if place:
+            p.text(160 - 4 - 6 * min(len(place), 18), 3, place[:18])
+        p.row(0, 159, 12)
+        y = 15
+        for i, d in enumerate(w["days"][:5]):
+            p.text(4, y + 6, "Today" if i == 0 else d["day"])
+            p.sprite(36, y + 1, ICONS[icon_for(d["code"])], 2)
+            p.text(66, y + 6, f"{d['hi']}°/{d['lo']}°")
+            p.text(126, y + 6, f"{d['rain']}%")
+            y += 21
         return p
 
     # ---- 4: status
@@ -790,6 +867,41 @@ def buttons(pins: list[int], pressed) -> None:
                     pressed(pins.index(ev.line_offset) + 1)
 
 
+def touches(screens: "Screens") -> None:
+    """The panel's touch (an ADS7846, resistive: a press, not a brush): a short touch that hardly moves is a tap; one
+    that goes a quarter of the way across, a swipe. Which way across is the panel's to say: SWIPE=reverse in
+    screen.env turns it round."""
+    name = next((n for n in sorted(os.listdir("/sys/class/input")) if n.startswith("event")
+                 and "ADS7846" in open(f"/sys/class/input/{n}/device/name").read()), None)
+    if not name:
+        return
+    size = struct.calcsize("llHHi")
+    with open(f"/dev/input/{name}", "rb") as dev:
+        down, start, at, first, last = False, 0.0, {}, {}, {}
+        while True:
+            _s, _us, kind, code, value = struct.unpack("llHHi", dev.read(size))
+            if kind == 3 and code in (0, 1):  # where (ABS_X, ABS_Y)
+                at[code] = value
+                if down and code not in first:
+                    first[code] = value
+                last[code] = value
+            elif kind == 1 and code == 330:  # touching (BTN_TOUCH)
+                if value:
+                    down, start, first, last = True, time.monotonic(), dict(at), dict(at)
+                    continue
+                down = False
+                # The way the finger went most: across, by the panel's own reckoning (swapxy).
+                moved = {k: last.get(k, 0) - first.get(k, 0) for k in (0, 1)}
+                axis = max(moved, key=lambda k: abs(moved[k]))
+                if abs(moved[axis]) > 1000:
+                    step = 1 if moved[axis] > 0 else -1
+                    if settings().get("SWIPE", "").lower() == "reverse":
+                        step = -step
+                    screens.swipe(step)
+                elif abs(moved[0]) < 300 and abs(moved[1]) < 300 and time.monotonic() - start < 0.8:
+                    screens.tap()
+
+
 def main() -> None:
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     a.add_argument("--fb", default="/dev/fb0")
@@ -846,6 +958,13 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001 — the screen still shows; said once
                 print(f"screen: no buttons: {e}", file=sys.stderr, flush=True)
         threading.Thread(target=run_buttons, daemon=True).start()
+
+        def run_touches() -> None:
+            try:
+                touches(screens)
+            except Exception as e:  # noqa: BLE001 — the buttons still work; said once
+                print(f"screen: no touch: {e}", file=sys.stderr, flush=True)
+        threading.Thread(target=run_touches, daemon=True).start()
     try:
         while True:
             now = time.monotonic()
