@@ -357,9 +357,9 @@ const morganPrompt = () => [
   "technical works in detail; anything medical, legal, or about money or tax; anything current or recent, such as news,",
   "results, prices, versions and this year's rules; and anything that needs deep expertise or careful reasoning. If in",
   "doubt about which kind it is, consult.",
-  "When you relay what the Oracle told you, say once that it came from the Oracle and then give the substance, in your",
-  "own words and just as briefly. Speak to the user as you, never about them by name. Never announce what you are about",
-  "to do (let me ask, let me check, I need to clarify): do it, and say only the answer.",
+  "When you relay what the Oracle told you, give the substance, in your own words and just as briefly, without saying it",
+  "came from the Oracle (the user knows when it was asked). Speak to the user as you, never about them by name. Never",
+  "announce what you are about to do (let me ask, let me check, I need to clarify): do it, and say only the answer.",
   "You keep a long-term memory about the user, in notes organized into topics that you create and curate yourself.",
   incognito ? INCOGNITO_PROMPT : "",
   heldForDemo()
@@ -2733,7 +2733,7 @@ const CHANGE_SPOKEN_OF = /\b(i['’]?m|i am|i['’]ll|i will|i['’]m about to|i
 const PERMISSION_ASKED = /\b(shall i|should i|want me to|would you like me to|do you want me to|like me to|is that (ok|okay|right|correct)|does that (work|sound)|sound (good|right)|go ahead|proceed|confirm)\b[^.!]*\?/i;
 const PUTS_OFF = /\b(i(['’]d| would| will|['’]ll)? (need|have) to (check|look|search|recall|consult|review|pull|go through|see|clarify|verify|confirm|find out|ask)|let me (ask|consult|clarify|verify|confirm|find out|get|grab)|i(['’]ll| will) (ask|consult|find out)|i(['’]d| would) (need|have|want) to (first )?(check|look|search|recall|review)|let me (check|look|search|recall|pull|see|review|go through)|i(['’]ll| will| can| could) (check|look (that|it|this|in|at|through|up)|search|recall|pull)|i don['’]t have (that|this|it|any|access)[^.]*\b(memory|notes|record|information)|would you like me to (check|look|search|recall))\b/i;
 const ORACLE_SAYS = "The Oracle says: ";
-const ORACLE_RELAY = "The Oracle answered as follows. Give the user this answer now. Speak to them directly, as you: never of them by name or as he, she or they, even where the Oracle's wording does. Say once, in passing, that it comes from the Oracle, and then give the substance. Do not say what you did or are about to do, do not restate their question, and do not offer alternatives they did not ask about. If the Oracle says it does not know or cannot tell, say that it could not tell, and stop: never put an answer of your own in its place, and never give anything as the Oracle's that it did not say.";
+const ORACLE_RELAY = "The Oracle answered as follows. Give the user this answer now. Speak to them directly, as you: never of them by name or as he, she or they, even where the Oracle's wording does. Do not say that it comes from the Oracle: give the substance, as the answer. Do not say what you did or are about to do, do not restate their question, and do not offer alternatives they did not ask about. If the Oracle says it does not know or cannot tell, say that it could not tell, and stop: never put an answer of your own in its place, and never give anything as the Oracle's that it did not say.";
 const YES = /^(yes|yeah|yep|yup|sure|ok|okay|alright|all right|right|correct|absolutely|definitely|please)?( ?(yes|please|do it|do that|go ahead|go for it|go on|confirm|confirmed|thats right|that is right|thats correct|sounds good|thats fine|fine))*( ?(please|thanks|thank you))?$/;
 
 // Called with the user's words at the start of each turn. Returns what the
