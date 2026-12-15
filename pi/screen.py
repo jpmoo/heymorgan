@@ -12,12 +12,12 @@ is speaking (`level`, protocol §3), so the mouth moves with the voice.
 The buttons choose the screen:
 
     1  Morgan   her face, listening. Idle, a smile that blinks and glances; listening, eyes wide and your loudness
-                beneath; thinking, eyes looking about and an antenna sending (quicker when she consults the Oracle);
+                beneath; thinking, eyes looking about and an antenna sending (quicker when she asks Claude);
                 speaking, happy eyes and a mouth as open as her voice is loud.
     2  Asleep   her eyes closed, dozing: she listens only for "Hey Morgan, wake up", and wakes to 1 when she hears it.
     3  Weather  where this device stays, as Morgan has it (`heymorgan device place`), from Open-Meteo, every quarter
                 hour.
-    4  Status   her link to the server, her models, the Claude account the Oracle uses, and the Dot itself.
+    4  Status   her link to the server, her models, the Claude account she asks with, and the Dot itself.
 
 A bell in the top right corner of her face and the clock while any timer or reminder is set; ringing as one goes off.
 
@@ -1036,8 +1036,8 @@ class Screens:
             ("Server", str(st.get("server") or "?").split(":")[0].removesuffix(".local") + (" OK" if linked else " DOWN")),
             ("Device", f"{st.get('device', '?')}, {st.get('state', state)}"),
             ("Model", str(st.get("model", "?"))),
-            ("Oracle", str(st.get("oracle", "?"))),
-            ("Claude", (acct or "?").replace("_", " ")),
+            ("Claude", str(st.get("oracle", "?"))),
+            ("Account", (acct or "?").replace("_", " ")),
             ("Voice", f"{st.get('voice', '?')} ({st.get('engine', '?')})"),
             ("Wake", str(st.get("wakeWord", "?")) + (" (muted)" if st.get("muted") else "")),
         ]

@@ -95,7 +95,7 @@ const defaults = {
   // tools the server marks read-only; the default) or "all".
   mcpServers: {},
   // Spoken when Morgan turns to the Oracle without saying anything first.
-  consultLine: "Let me consult the Oracle.",
+  consultLine: "Let me ask Claude.",
   // Shell commands. record writes raw 16 kHz mono 16-bit audio to stdout. {file}
   // is the utterance as a wav; stt prints its transcript on stdout.
   // {target} names the echo-cancelled microphone when there is one.
@@ -148,7 +148,7 @@ const defaults = {
   // {prompt} is sttPrompt: words whisper should expect, so names come out right.
   stt: SPEECH_DEFAULTS.stt,
   // The assistant's name and the wake phrase are added to these by themselves.
-  sttPrompt: "The Oracle, Hyprland, Noctalia, Hermes Notes, Talaria.",
+  sttPrompt: "Claude, Hyprland, Noctalia, Hermes Notes, Talaria.",
   // A Piper voice, by name: `heymorgan voice` lists and fetches them.
   // "kokoro" (more natural) or "piper" (lighter). Kokoro falls back to Piper
   // if it cannot be started.
@@ -348,17 +348,17 @@ const morganPrompt = () => [
   "Where the user is right now is not in your memory: memory says where they live and work, not where they are. Whenever",
   "an answer depends on where they are (where am I, what is near, how far, local time, the weather here), call location",
   "first; go by memory only if it says their device cannot tell, and then say it is from memory.",
-  "You can consult the Oracle, a far more capable intelligence that can search the web. Feeling sure is not a reason to",
+  "You can ask Claude, a far more capable intelligence that can search the web. Feeling sure is not a reason to",
   "answer yourself: you are a small model, and you are as sure of what you have wrong as of what you have right. Go by",
   "the kind of question instead. Answer yourself: conversation, opinions, ideas, wording and writing; anything about the",
   "user, which comes from memory and their services; and schoolbook knowledge that never changes, such as a capital or",
-  "the author of a classic. Consult the Oracle, and do not answer from what you believe: any number, count, measurement,",
+  "the author of a classic. Ask Claude, and do not answer from what you believe: any number, count, measurement,",
   "date or statistic that is not schoolbook; a particular film, book, product, company, place or person; how something",
   "technical works in detail; anything medical, legal, or about money or tax; anything current or recent, such as news,",
   "results, prices, versions and this year's rules; and anything that needs deep expertise or careful reasoning. If in",
   "doubt about which kind it is, consult.",
-  "When you relay what the Oracle told you, give the substance, in your own words and just as briefly, without saying it",
-  "came from the Oracle (the user knows when it was asked). Speak to the user as you, never about them by name. Never",
+  "When you relay what Claude told you, give the substance, in your own words and just as briefly, without saying it",
+  "came from Claude (the user knows when it was asked). Speak to the user as you, never about them by name. Never",
   "announce what you are about to do (let me ask, let me check, I need to clarify): do it, and say only the answer.",
   "You keep a long-term memory about the user, in notes organized into topics that you create and curate yourself.",
   incognito ? INCOGNITO_PROMPT : "",
@@ -369,7 +369,7 @@ const morganPrompt = () => [
     ? "All of it is shown below, under Your memory: answer from it directly, without saying that you are looking. When the user"
     : "It is too large to show whole, so the notes most likely to bear on what was just said are picked out for you and shown below, under From your memory, with the list of topics. Answer from those notes directly; call recall to read a whole topic only when they are not enough. When the user",
   "tells you something lasting about themselves, their people, work, projects, routines or preferences, save it with",
-  "remember straight away, without being asked and without making a speech about it. What a tool, the Oracle or a",
+  "remember straight away, without being asked and without making a speech about it. What a tool, Claude or a",
   "look shows you is not a memory: never save calendar entries, task lists, search results or what was on screen.",
   "Write every note in the third",
   `person, about ${cfg.userName ?? "the user by name once you know it"}: never as I or me, which would read as being about you.`,
@@ -432,7 +432,7 @@ const INTERVIEW_PROMPT = [
 // The quick Oracle: a smaller model with no tools, asked for facts about the
 // world that the local model would otherwise answer from a hunch.
 const quickPrompt = () => [
-  `You are the Oracle. ${cfg.name}, a small local voice assistant, passes you questions of fact that it should not answer`,
+  `You are Claude. ${cfg.name}, a small local voice assistant, passes you questions of fact that it should not answer`,
   "from memory. Each message gives the recent conversation and the question.",
   cfg.userName ? `(The user is ${cfg.userName}.)` : "",
   "You cannot look anything up. If the answer depends on anything recent or changing (news, results, reviews, prices,",
@@ -444,7 +444,7 @@ const quickPrompt = () => [
 ].join(" ");
 
 const oraclePrompt = () => [
-  `You are the Oracle. ${cfg.name}, a small local voice assistant, consults you on its user's behalf when a question is`,
+  `You are Claude. ${cfg.name}, a small local voice assistant, consults you on its user's behalf when a question is`,
   cfg.userName ? `(The user is ${cfg.userName}.)` : "",
   `beyond it. Each message gives the recent conversation and ${cfg.name}'s question. Answer accurately and compactly in`,
   `plain prose with no markdown, lists or URLs: ${cfg.name} will relay your answer in a sentence or three, so lead`,
@@ -458,7 +458,7 @@ const MORGAN_TOOLS = [{
   type: "function",
   function: {
     name: "consult_oracle",
-    description: "Ask the Oracle, a far more capable intelligence with web access. Use it for current or recent "
+    description: "Ask Claude, a far more capable intelligence with web access. Use it for current or recent "
       + "information, for anything you are unsure of, and for questions needing deep expertise or careful reasoning.",
     parameters: {
       type: "object",
@@ -1736,7 +1736,7 @@ let offRecord = []; // the exchanges of an incognito conversation, for whatever 
 const INCOGNITO_NOTE = "Nothing was done: Morgan is incognito, so nothing is saved or changed, even when asked. Tell the user so; turning incognito off is what would let you.";
 const INCOGNITO_PROMPT = "You are incognito right now. Nothing in this conversation is kept: it is gone when it ends. You can read everything as usual"
   + " (your memory, earlier conversations, the user's services) but you cannot save a note, document, picture or reminder or change anything in any"
-  + " service, even when told to, and the Oracle is not asked. If asked to remember, save or change something, say plainly that you can't while"
+  + " service, even when told to, and Claude is not asked. If asked to remember, save or change something, say plainly that you can't while"
   + " incognito, and do not offer to do it another way.";
 const memoryHeld = () => incognito || heldForDemo();
 const held = () => (incognito ? INCOGNITO_NOTE : HELD);
@@ -2732,8 +2732,7 @@ const CHANGE_CLAIMED = /\b(i've|i have|i just|i went ahead|has been|have been|is
 const CHANGE_SPOKEN_OF = /\b(i['’]?m|i am|i['’]ll|i will|i['’]m about to|i['’]m going to|let me)\b[^.?!]{0,40}\b(creat|add|remov|delet|updat|chang|renam|mov|archiv|mark|schedul|tagg|sett)(e|es|ed|ing)?\b|,\s*(ok|okay|alright|all right|right)\?\s*$/i;
 const PERMISSION_ASKED = /\b(shall i|should i|want me to|would you like me to|do you want me to|like me to|is that (ok|okay|right|correct)|does that (work|sound)|sound (good|right)|go ahead|proceed|confirm)\b[^.!]*\?/i;
 const PUTS_OFF = /\b(i(['’]d| would| will|['’]ll)? (need|have) to (check|look|search|recall|consult|review|pull|go through|see|clarify|verify|confirm|find out|ask)|let me (ask|consult|clarify|verify|confirm|find out|get|grab)|i(['’]ll| will) (ask|consult|find out)|i(['’]d| would) (need|have|want) to (first )?(check|look|search|recall|review)|let me (check|look|search|recall|pull|see|review|go through)|i(['’]ll| will| can| could) (check|look (that|it|this|in|at|through|up)|search|recall|pull)|i don['’]t have (that|this|it|any|access)[^.]*\b(memory|notes|record|information)|would you like me to (check|look|search|recall))\b/i;
-const ORACLE_SAYS = "The Oracle says: ";
-const ORACLE_RELAY = "The Oracle answered as follows. Give the user this answer now. Speak to them directly, as you: never of them by name or as he, she or they, even where the Oracle's wording does. Do not say that it comes from the Oracle: give the substance, as the answer. Do not say what you did or are about to do, do not restate their question, and do not offer alternatives they did not ask about. If the Oracle says it does not know or cannot tell, say that it could not tell, and stop: never put an answer of your own in its place, and never give anything as the Oracle's that it did not say.";
+const ORACLE_RELAY = "Claude answered as follows. Give the user this answer now. Speak to them directly, as you: never of them by name or as he, she or they, even where Claude's wording does. Do not say that it comes from Claude: give the substance, as the answer. Do not say what you did or are about to do, do not restate their question, and do not offer alternatives they did not ask about. If Claude says it does not know or cannot tell, say that it could not tell, and stop: never put an answer of your own in its place, and never give anything as Claude's that it did not say.";
 const YES = /^(yes|yeah|yep|yup|sure|ok|okay|alright|all right|right|correct|absolutely|definitely|please)?( ?(yes|please|do it|do that|go ahead|go for it|go on|confirm|confirmed|thats right|that is right|thats correct|sounds good|thats fine|fine))*( ?(please|thanks|thank you))?$/;
 
 // Called with the user's words at the start of each turn. Returns what the
@@ -3089,8 +3088,8 @@ async function weatherTool(args, said = "") {
 // conversation so far, and Morgan's replies would carry what it read.
 let privateTurns = false;
 const PRIVATE_TOOLS = /__(work_patterns|work_log|where)$/;
-const INCOGNITO_ORACLE = "The Oracle was not asked: Morgan is incognito, and the Oracle keeps a record of what it is sent. Answer from what you know and say that it may be out of date.";
-const PRIVATE_REFUSAL = "Not asked. This conversation holds the user's activity record or whereabouts, from their device, which stay with you and never go to the Oracle. Tell the user, in a sentence, that the Oracle cannot be consulted in this conversation and that a new conversation can; then answer from what you have, if you can.";
+const INCOGNITO_ORACLE = "Claude was not asked: Morgan is incognito, and Claude keeps a record of what it is sent. Answer from what you know and say that it may be out of date.";
+const PRIVATE_REFUSAL = "Not asked. This conversation holds the user's activity record or whereabouts, from their device, which stay with you and never go to Claude. Tell the user, in a sentence, that Claude cannot be consulted in this conversation and that a new conversation can; then answer from what you have, if you can.";
 let began = 0; // when the conversation in progress started
 let unfiled = 0; // exchanges since memory was last brought up to date
 let lastFiled = 0; // the exchange most recently filed, for "that was wrong"
@@ -3099,7 +3098,7 @@ let used = []; // the tools called this turn, by name, for the journal
 let recalled = []; // earlier exchanges shown to the model this turn
 let remembered = []; // and earlier threads
 let seen = ""; // what was looked at for this turn, before the model was asked
-let fresh = false; // this turn's answer drew on something live: a tool, the Oracle, a look
+let fresh = false; // this turn's answer drew on something live: a tool, Claude, a look
 const lookups = new WeakSet(); // the user messages of turns answered from something live
 const exchangeOf = new WeakMap(); // a user message in the conversation -> the exchange it was filed as
 
@@ -3685,7 +3684,6 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     // Something recent or current is likewise not to be answered from what the model happens to believe.
     const current = sorted.about === "current" && !lookup && !weathery;
     let worked = false;
-    let credited = false; // the Oracle has been named as the source of what it supplied
     let corrected = false;
     let lookupTries = 0; // times sent back for answering a lookup without looking
     // Looked in what holds the user's things (NOT_A_LOOKUP says what does not). Searching earlier conversations is not:
@@ -3825,8 +3823,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
       let shown = 0;
       let begun = false; // the opening sentence has been heard out and let through
       let putOff = false; // it opens by saying it would have to look, instead of looking
-      let creditHere = false;
-      let invented = false; // it credits the Oracle with something the Oracle was never asked
+      let invented = false; // it credits Claude with something Claude was never asked
       const reply = await morgan(mine, (delta) => {
         if (guarded || lookup || sums || current) return; // held back until it is known to be true
         draft += delta;
@@ -3836,10 +3833,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
           begun = true;
           if (PUTS_OFF.test(draft)) { putOff = true; return; }
           // "The Oracle checked for you", when it was never asked.
-          if (!told.length && !/\boracle\b/i.test(text) && /\boracle\b/i.test(draft)) { putOff = invented = true; return; }
-          // What the Oracle supplied is said to be the Oracle's. The model was
-          // asked to say so and often did not, so it is said for it.
-          if (told.length && !credited && !/\boracle\b/i.test(draft)) { draft = ORACLE_SAYS + draft; credited = creditHere = true; }
+          if (!told.length && !/\b(oracle|claude)\b/i.test(text) && /\b(oracle|claude)\b/i.test(draft)) { putOff = invented = true; return; }
           spoke = true;
           speakDelta(draft);
           return;
@@ -3851,25 +3845,20 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
         if (Date.now() - shown > 120) { shown = Date.now(); emit({ type: "partial", text: draft }); }
       });
       if (mine !== turn) return;
-      if (creditHere) reply.content = ORACLE_SAYS + reply.content;
-      else if (told.length && !credited && reply.content && !reply.tool_calls?.length && !/\boracle\b/i.test(reply.content)) {
-        reply.content = ORACLE_SAYS + reply.content;
-        credited = true;
-      }
       if (!guarded && !lookup && !sums && !current && !begun && reply.content) {
         // Too short to have reached a full stop while it was being written.
         if (PUTS_OFF.test(reply.content)) putOff = true;
         else { spoke = true; speakDelta(reply.content); }
       }
-      if (!invented && !told.length && !reply.tool_calls?.length && !/\boracle\b/i.test(text) && /\boracle\b/i.test(reply.content)) invented = putOff = true;
+      if (!invented && !told.length && !reply.tool_calls?.length && !/\b(oracle|claude)\b/i.test(text) && /\b(oracle|claude)\b/i.test(reply.content)) invented = putOff = true;
       if (invented && !reply.tool_calls?.length) {
         if (!corrected) {
           corrected = true;
-          seen += " You have just drafted a reply saying the Oracle told you something. It did not: you have not consulted it in this"
+          seen += " You have just drafted a reply saying Claude told you something. It did not: you have not asked Claude in this"
             + " turn, so what you wrote is made up. Call consult_oracle now with the question, and answer only from what it returns.";
           continue;
         }
-        reply.content = "I don't know, and I wasn't able to reach the Oracle to find out.";
+        reply.content = "I don't know, and I wasn't able to reach Claude to find out.";
         putOff = false;
         spoke = true;
         speakDelta(`${reply.content} `);
@@ -4072,9 +4061,9 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
         } else if (sorted && !sorted.oracle && !["world", "current"].includes(sorted.about) && !told.length) {
           // The sorter's word on what a turn needs governs the Oracle, whoever asks for it: a turn about the user's own
           // things (their weather, read from Morgan's own tool) went to the Oracle anyway, for a town the device never said.
-          result = "Not asked. This turn is about the user's own things, not the wider world, so the Oracle has nothing to add:"
+          result = "Not asked. This turn is about the user's own things, not the wider world, so Claude has nothing to add:"
             + " answer from your tools and what has come back this turn. If something you need is not there, say so; the user can"
-            + " ask you to consult the Oracle if they want it.";
+            + " say \"ask Claude\" if they want it asked.";
         } else {
           if (!spoke) enqueue(cfg.consultLine);
           setState("consulting");
@@ -4136,7 +4125,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     emit({ type: "filed", t: filed });
     // How the turn went, for the journal: how it was sorted and what was called — never what was said.
     console.error(`turn: ${[sorted.about ?? "unsorted", ...["follows", "weather", "where", "lookup", "sum", "change"].filter((key) => sorted[key])].join(" ")}`
-      + `; tools: ${used.length ? used.join(", ") : "none"}${privateTurns ? "; Oracle closed" : ""}`);
+      + `; tools: ${used.length ? used.join(", ") : "none"}${privateTurns ? "; Claude closed" : ""}`);
     transcript.add({
       t: filed,
       user: text,
@@ -4232,7 +4221,7 @@ function reset() {
   history = [];
   privateTurns = false;
   interviewing = false;
-  oracles.full.stop(); // each conversation is new to the Oracle too
+  oracles.full.stop(); // each conversation is new to Claude too
   oracles.quick.stop({ unused: false });
   warmOracle();
   lastActivity = 0;
@@ -4282,8 +4271,8 @@ function interrupt() {
 // The Oracle's Claude login gone stale (expired, logged out): said as that, so it is put right where it lives —
 // not passed on as an answer, which Morgan once told as "the Oracle found nothing".
 const LOGGED_OUT = /oauth|token (has )?expired|\/login|not logged in|log ?in again|authentication_error|invalid api key|\b401\b/i;
-const LOGIN_LAPSED = "The Oracle could not answer: its Claude login has expired. It is put right by running `heymorgan login --token` on the brain"
-  + " (the home server). Tell the user exactly that, plainly; do not say the Oracle found nothing.";
+const LOGIN_LAPSED = "Claude could not answer: its login has expired. It is put right by running `heymorgan login --token` on the brain"
+  + " (the home server). Tell the user exactly that, plainly; do not say Claude found nothing.";
 
 function makeOracle({ label, model, tools, allowed, prompt }) {
   let child = null;
@@ -4316,7 +4305,7 @@ function makeOracle({ label, model, tools, allowed, prompt }) {
         stale?.kill("SIGTERM");
         return answer(LOGIN_LAPSED);
       }
-      answer(message.is_error ? `The Oracle could not answer: ${text}` : text);
+      answer(message.is_error ? `Claude could not answer: ${text}` : text);
     }
   }
 
@@ -4351,7 +4340,7 @@ function makeOracle({ label, model, tools, allowed, prompt }) {
     mine.on("exit", (code) => {
       if (child !== mine) return;
       child = null;
-      answer(LOGGED_OUT.test(said) ? LOGIN_LAPSED : `The Oracle could not be reached (exit code ${code}).`);
+      answer(LOGGED_OUT.test(said) ? LOGIN_LAPSED : `Claude could not be reached (exit code ${code}).`);
     });
   }
 
@@ -4417,7 +4406,7 @@ function stopOracle() {
 function consultOracle(question, quick = false) {
   // The last guard: whatever asked, a conversation that has read the activity record is not sent.
   if (incognito) return Promise.resolve(INCOGNITO_ORACLE);
-  if (privateTurns) return Promise.resolve("The Oracle was not asked: this conversation holds the user's activity record, which stays with Morgan.");
+  if (privateTurns) return Promise.resolve("Claude was not asked: this conversation holds the user's activity record, which stays with Morgan.");
   // The Oracle gets the conversation so far: the question alone often leans
   // on something said earlier.
   const recent = history
