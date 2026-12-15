@@ -12,7 +12,15 @@ const cases = [
   ["2026-12-06 09:00 then", "December 6th at 9 AM then"],
   ["2026-12-06T17:45 sharp", "December 6th at 5:45 PM sharp"],
   ["No date in 9999-13-01 or 2026-02-40.", "No date in 9999-13-01 or 2026-02-40."],
+  // Scores and ranges said "to"; sizes said "by".
+  ["They won 27-0.", "They won 27 to 0."],
+  ["Final score 27 - 0, a rout.", "Final score 27 to 0, a rout."],
+  ["Bake 5–10 minutes.", "Bake 5 to 10 minutes."],
+  ["A 4x4 and a 2 x 6, and a 1920×1080 screen.", "A 4 by 4 and a 2 by 6, and a 1920 by 1080 screen."],
+  ["Call 555-1234 or 1-800-555-0199.", "Call 555-1234 or 1-800-555-0199."],
+  ["COVID-19, 0x1F, and 2x faster.", "COVID-19, 0x1F, and 2x faster."],
+  ["Up 3.5-4.2 percent.", "Up 3.5 to 4.2 percent."],
 ];
 for (const [given, said] of cases) assert.equal(sayable(given, now), said);
 if (process.env.TZ === "America/New_York") assert.equal(sayable("2026-12-06T19:30:00Z", now), "December 6th at 2:30 PM");
-console.log(`ok   ${cases.length} dates said for the ear`);
+console.log(`ok   ${cases.length} dates, scores, ranges and sizes said for the ear`);

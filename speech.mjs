@@ -36,8 +36,8 @@ const KOKORO_RATE = 24000;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 // Written for the eye, said for the ear: a date as 2026-12-06 was read out as "two thousand six…". Dates become
-// "December 6th" (with the year only when it is not this one). Done here, where every voice is made, so every
-// device, the web and a preview say the same.
+// "December 6th" (with the year only when it is not this one); a score or range "27 to 0"; a size "4 by 4". Done here,
+// where every voice is made, so every device, the web and a preview say the same.
 export function sayable(text, now = new Date()) {
   return String(text).replace(/\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?\b/g,
     (whole, year, month, day, hour, minute, zone) => {
@@ -53,7 +53,13 @@ export function sayable(text, now = new Date()) {
       if (hour === undefined) return date;
       const h = Number(hour);
       return `${date} at ${h % 12 || 12}${minute === "00" ? "" : `:${minute}`} ${h < 12 ? "AM" : "PM"}`;
-    });
+    })
+    // A score or a range, "27-0" or "5–10 minutes": "27 to 0", not "27 dash 0". Not a phone number (555-1234), a chain
+    // (1-800-555-…), a name with a number in it (COVID-19), or a part of a date or a time.
+    .replace(/(?<![\w.:/\-–—])(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)(?![\w:/\-–—]|\.\d)/g,
+      (whole, a, b) => (/^\d{3}$/.test(a) && /^\d{4}$/.test(b) ? whole : `${a} to ${b}`))
+    // A size, "4x4" or "1920 × 1080": "4 by 4", not "4 ex 4". Not hex (0x1F), nor "2x" alone.
+    .replace(/(?<![\w.])(\d+(?:\.\d+)?)\s*[x×X]\s*(\d+(?:\.\d+)?)(?!\w|\.\d)/g, "$1 by $2");
 }
 export const KOKORO_VOICES = ("af_alloy,af_aoede,af_bella,af_heart,af_jessica,af_kore,af_nicole,af_nova,af_river,af_sarah,af_sky,"
   + "am_adam,am_echo,am_eric,am_fenrir,am_liam,am_michael,am_onyx,am_puck,am_santa,bf_alice,bf_emma,bf_isabella,bf_lily,"
