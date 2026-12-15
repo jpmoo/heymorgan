@@ -19,6 +19,8 @@ The buttons choose the screen:
                 hour.
     4  Status   her link to the server, her models, the Claude account the Oracle uses, and the Dot itself.
 
+A bell in the top right corner of her face and the clock while any timer or reminder is set; ringing as one goes off.
+
 On 3 or 4 she still listens; "Hey Morgan" brings her face back. Away from the server, her face shows it with
 crossed-out eyes, and the status says so.
 
@@ -328,6 +330,19 @@ def waves(p: Picture, n: int, y: int = FACE_TOP) -> None:
         p.sprite(27, y + 2, [r[::-1] for r in WAVE_BIG])
 
 
+BELL = ["  #  ", " ### ", " ### ", " ### ", "#####", "     ", "  #  "]
+
+
+def bell(p: Picture, rock: int = 0, low: bool = False) -> None:
+    """A little bell in the top right corner (`low`: the bottom right, clear of the clock's time); `rock`, -1 or 1,
+    swung to a side as it rings."""
+    art = BELL if not rock else [(" " + r)[:5] if rock > 0 else (r + " ")[1:] for r in BELL[:5]] + BELL[5:]
+    if p.cell >= 10:
+        p.sprite(p.cols - 6, 0, art)
+    else:
+        p.sprite(p.cols - 18, p.rows - 23 if low else 2, art, 3)
+
+
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """A small round mouth, asleep."""
     p.sprite(x + 5, y + 11, [" ## ", "#  #", "#  #", " ## "])
@@ -368,7 +383,10 @@ class Morgan:
         self.status_at = 0.0
         self.woke = 0.0  # when the wake word was last heard
         self.ask_now = threading.Event()
-        self.stirred = 0.0  # when she last heard her wake word or did anything: the screen lit for it  # the status wanted now: the screen was opened
+        self.stirred = 0.0  # when she last heard her wake word or did anything: the screen lit for it
+        self.reminders = 0  # how many timers and reminders are set
+        self.ringing_until = 0.0  # one going off: the bell rings till then
+        self.remind_now = threading.Event()  # one set, cancelled or gone off: asked again at once  # the status wanted now: the screen was opened
 
     def set_state(self, s: str) -> None:
         with self.lock:
@@ -432,6 +450,19 @@ def keep_status(m: Morgan, path: str) -> None:
         m.ask_now.clear()
 
 
+def keep_reminders(m: Morgan, path: str) -> None:
+    """How many timers and reminders Morgan has set: asked every twenty seconds, and at once when one changes."""
+    while True:
+        try:
+            n = len(ask(path, "reminders").get("reminders") or [])
+            with m.lock:
+                m.reminders = n
+        except (OSError, ValueError):
+            pass
+        m.remind_now.wait(20)
+        m.remind_now.clear()
+
+
 def read_states(m: Morgan) -> None:
     """Morgan's state, a word a line; its end is Morgan's going, and this goes with it."""
     for line in sys.stdin:
@@ -460,6 +491,13 @@ def watch_levels(m: Morgan, path: str) -> None:
                             continue
                         if e.get("type") == "level":
                             m.heard(str(e.get("who")), float(e.get("value") or 0))
+                        elif e.get("type") == "reminder":
+                            # Set or cancelled: counted again. Neither: one going off — the bell rings, the screen lit.
+                            if not e.get("set") and not e.get("cancelled"):
+                                with m.lock:
+                                    m.ringing_until = m.stirred = time.monotonic()
+                                    m.ringing_until += 15
+                            m.remind_now.set()
                         elif e.get("type") in ("wake", "asleep"):
                             # Her wake word, heard even asleep (when no state is told), or her waking: lit.
                             with m.lock:
@@ -708,10 +746,21 @@ class Screens:
             self.dark = True
             p = self.clock(now)
             p.color = self.color
+            self.ring(p, now, low=True)
             return p
         p = self.picture(now)
         p.color = self.color
+        # Not on the weather or the status: their headings have that corner.
+        if self.shown in (self.FACE, self.MUTED):
+            self.ring(p, now)
         return p
+
+    def ring(self, p: Picture, now: float, low: bool = False) -> None:
+        """The bell, while any timer or reminder is set; rocking while one goes off."""
+        with self.m.lock:
+            n, ringing = self.m.reminders, now < self.m.ringing_until
+        if n or ringing:
+            bell(p, (1 if int(now * 6) % 2 else -1) if ringing else 0, low)
 
     def picture(self, now: float) -> Picture:
         with self.m.lock:
@@ -1175,6 +1224,7 @@ def main() -> None:
     panel = Panel(args.fb)
     alone = bool(args.show or args.state or args.demo)
     threading.Thread(target=keep_status, args=(m, args.socket), daemon=True).start()
+    threading.Thread(target=keep_reminders, args=(m, args.socket), daemon=True).start()
     # The weather once her settings are known (its place is her `home`).
     threading.Thread(target=lambda: (time.sleep(3), w.keep()), daemon=True).start()
     if args.show:
