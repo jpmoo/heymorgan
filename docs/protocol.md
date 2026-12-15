@@ -1,17 +1,10 @@
 # Morgan's client protocol
 
-**Version 1.26**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.24**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
-- **1.26** (2026-12-15): the server's `publicAddress` setting (`config.get`,
-  `config.set`), its address through the internet, is told to each device in
-  its `welcome`; a device keeps it as its `fallback`, so none is set by hand.
-- **1.25** (2026-12-15): a device's `client.json` may give `fallback`, the
-  server's address another way (`wss://example.org/heymorgan`, through the
-  internet), tried when `server` cannot be reached; `status` says `via` while
-  connected that way.
 - **1.24** (2026-12-15): `meeting`'s `follow` answers, beside each section's
   `points`, `from`: for each point, the numbers of the lines it draws on (their
   place in the `lines` sent), so a client can tell whose voice a point was and

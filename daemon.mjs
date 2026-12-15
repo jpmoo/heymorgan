@@ -281,7 +281,7 @@ const BRAIN = ROLE !== "client";
 // Settings that are looked at each time they are used take effect as soon as
 // the file is saved, without waiting for the settings menu to be closed and
 // the daemon restarted. (Voices, servers and the microphone still need that.)
-const LIVE = ["publicAddress", "home", "weatherUnits", "visionModel", "similarFloor", "knownVoicesOnly", "voiceThreshold", "userName", "folders", "sight", "pronunciations", "style", "followUpSeconds", "endSilenceMs", "recallScore", "consultLine", "wakeReply", "timeZone"];
+const LIVE = ["home", "weatherUnits", "visionModel", "similarFloor", "knownVoicesOnly", "voiceThreshold", "userName", "folders", "sight", "pronunciations", "style", "followUpSeconds", "endSilenceMs", "recallScore", "consultLine", "wakeReply", "timeZone"];
 watchFile(configPath, { interval: 1000 }, () => {
   try {
     const saved = JSON.parse(readFileSync(configPath, "utf8"));
@@ -6020,32 +6020,9 @@ function remote(command, wait = 45_000) {
   });
 }
 
-/** The server's other address, as it says (1.26): kept as this device's fallback, in client.json, if it is new. */
-function learnFallback(address) {
-  const other = String(address ?? "").trim();
-  if (!other || other === CLIENT.fallback || other === CLIENT.server) return;
-  CLIENT.fallback = other;
-  try {
-    mkdirSync(dirname(CLIENT_FILE), { recursive: true });
-    writeFileSync(CLIENT_FILE, JSON.stringify(CLIENT, null, 2) + "\n", { mode: 0o600 });
-    chmodSync(CLIENT_FILE, 0o600);
-    console.error(`home: the server can also be reached at ${other}; kept, for when the usual way is blocked`);
-  } catch (error) { console.error(`home: ${other} not kept: ${error.message}`); }
-}
-
-// The server, and where else it can be reached (client.json's `fallback`, 1.25): its address through the internet,
-// for when the usual way is blocked (a school network that lets no Tailscale through, 2026-12-15). The usual way is
-// tried first, the other when it fails, and the usual way again whenever a connection ends.
-const homeAddresses = () => [CLIENT.server, CLIENT.fallback].filter(Boolean).map(String);
-let homeTry = 0;
-let homeVia = ""; // the address the connection in hand came by
-
 async function connectHome() {
   const { WebSocket } = await import("ws");
-  const addresses = homeAddresses();
-  const address = addresses[homeTry % addresses.length] ?? CLIENT.server;
-  let welcomed = false;
-  const link = new WebSocket(homeAddress(address), { handshakeTimeout: 8000 });
+  const link = new WebSocket(homeAddress(CLIENT.server), { handshakeTimeout: 8000 });
   link.on("open", () => link.send(JSON.stringify({ hello: { key: CLIENT.key, device: CLIENT.device ?? hostname(), kind: CLIENT.kind ?? "laptop", can: abilities(), tools: deviceTools(),
     // A device that stays put (a speaker on a shelf) says where it is (1.23): its weather is there, never asked.
     ...(DEVICE.place ? { place: String(DEVICE.place) } : {}) } })));
@@ -6054,10 +6031,7 @@ async function connectHome() {
     try { message = JSON.parse(String(data)); } catch { return; }
     if (message.welcome) {
       homeLink = link;
-      welcomed = true;
-      homeVia = address;
-      console.error(`home: connected to ${address}`);
-      learnFallback(message.welcome.publicAddress);
+      console.error(`home: connected to ${CLIENT.server}`);
       showLights();
       takeOffer(message.welcome.speech);
       // This machine's MCP servers may have finished starting after the hello went.
@@ -6084,7 +6058,7 @@ async function connectHome() {
   link.on("close", (code, reason) => {
     if (homeLink === link) {
       homeLink = null;
-      console.error(`home: lost the connection to ${address}`);
+      console.error(`home: lost the connection to ${CLIENT.server}`);
       showLights();
     }
     for (const done of replies.values()) done({ ok: false, error: "Lost the connection to the server." });
@@ -6092,11 +6066,9 @@ async function connectHome() {
     for (const done of speechAsked.values()) done({ error: "Lost the connection to the server." });
     speechAsked.clear();
     if (code === 4003) console.error(`home: the server refused this client's key (${reason}); trying again in a minute`);
-    // Never reached this way: the other next. Reached, and lost: the usual way first again.
-    homeTry = welcomed ? 0 : homeTry + 1;
-    setTimeout(connectHome, code === 4003 ? 60_000 : addresses.length > 1 && !welcomed && homeTry % addresses.length ? 500 : 3000);
+    setTimeout(connectHome, code === 4003 ? 60_000 : 3000);
   });
-  link.on("error", (error) => console.error(`home: could not reach ${address}: ${error.message}`));
+  link.on("error", (error) => console.error(`home: could not reach ${CLIENT.server}: ${error.message}`));
 }
 
 // What this client can do for the server: hear the wake word (and so be weighed against other devices that
@@ -6356,7 +6328,7 @@ async function clientCommand(command, rest, line, reply) {
   }
   if (command === "status" && answer?.ok) {
     // The server's state, with what this client hears and speaks with.
-    Object.assign(answer, { role: "client", server: CLIENT.server, ...(homeLink && homeVia && homeVia !== CLIENT.server ? { via: homeVia } : {}), device: CLIENT.device ?? hostname(), ...speechStatus(), wakeWord: cfg.wakeWord,
+    Object.assign(answer, { role: "client", server: CLIENT.server, device: CLIENT.device ?? hostname(), ...speechStatus(), wakeWord: cfg.wakeWord,
       wakeEngine: spot ? "spotter" : "transcribe", muted, asleep, wakeLevel: lastWakeLevel, micOffset: Number(cfg.micOffset) || 0 });
   }
   if (answer?.ok === false && ["say", "type", "ask"].includes(command)) cannotReach(answer.error, command === "say");
@@ -6411,9 +6383,7 @@ if (ROLE === "server") {
         console.error(`clients: ${device.name} connected from ${from}`);
         let saved = {};
         try { saved = JSON.parse(readFileSync(configPath, "utf8")); } catch { /* none yet */ }
-        return link.send(JSON.stringify({ welcome: { name: cfg.name, state, config: forClients(saved), speech: speechOffer(device),
-          // Where else this server can be reached (1.26): each device keeps it as its fallback.
-          ...(cfg.publicAddress ? { publicAddress: String(cfg.publicAddress) } : {}) } }));
+        return link.send(JSON.stringify({ welcome: { name: cfg.name, state, config: forClients(saved), speech: speechOffer(device) } }));
       }
       if (message.speech) {
         const { id, op, args } = message.speech;
