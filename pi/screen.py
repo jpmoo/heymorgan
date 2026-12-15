@@ -322,12 +322,12 @@ WAVE_BIG = [" #", "# ", "# ", "# ", "# ", " #"]
 
 def waves(p: Picture, n: int, y: int = FACE_TOP) -> None:
     """Sound coming in, at both sides of her eyes: `n` arcs a side, 1 or 2."""
-    # Clear of her eyes even as they glance aside.
-    p.sprite(6, y + 3, WAVE_SMALL)
-    p.sprite(24, y + 3, [r[::-1] for r in WAVE_SMALL])
+    # Clear of her eyes even as they glance aside or wink.
+    p.sprite(5, y + 3, WAVE_SMALL)
+    p.sprite(25, y + 3, [r[::-1] for r in WAVE_SMALL])
     if n >= 2:
-        p.sprite(3, y + 2, WAVE_BIG)
-        p.sprite(27, y + 2, [r[::-1] for r in WAVE_BIG])
+        p.sprite(2, y + 2, WAVE_BIG)
+        p.sprite(28, y + 2, [r[::-1] for r in WAVE_BIG])
 
 
 BELL = ["  #  ", " ### ", " ### ", " ### ", "#####", "     ", "  #  "]
