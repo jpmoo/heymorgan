@@ -699,6 +699,18 @@ class Screens:
     def tap(self) -> None:
         self.choose(self.shown)
 
+    def tap_touch(self) -> None:
+        """A tap on the panel. On the clock, or on her asleep: her face, and she listens at once, as for her wake word.
+        Elsewhere, as the screen's own button pressed again."""
+        resting = self.dark
+        self.touched_at, self.dark = time.monotonic(), False
+        if resting or self.shown == self.MUTED:
+            if self.shown != self.FACE:
+                self.choose(self.FACE)  # awake, with her blink, from asleep
+            self.say("press")
+        else:
+            self.tap()
+
     def choose(self, n: int) -> None:
         """A button, or a tap on its screen: that screen, and Morgan asleep on 2 and only on 2. Its own button again (a
         tap): on 1 talk (she listens, or stops), on 2 her face again (awake), on 3 the five days or now again, on 4
@@ -1191,7 +1203,7 @@ def touches(screens: "Screens") -> None:
                     screens.by_hand(lambda: screens.swipe(step))
                 elif abs(moved[0]) < TAP_MAX and abs(moved[1]) < TAP_MAX and TAP_LEAST <= took < 0.8:
                     what = "tap"
-                    screens.by_hand(screens.tap)
+                    screens.tap_touch()
                 if settings().get("TOUCH_LOG"):
                     print(f"screen: touch {first} -> {last}, moved {moved}, {took:.2f} s: {what}", file=sys.stderr, flush=True)
 
