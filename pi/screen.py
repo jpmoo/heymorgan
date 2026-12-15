@@ -15,7 +15,7 @@ The buttons choose the screen:
                 beneath; thinking, eyes looking about and an antenna sending (quicker when she consults the Oracle);
                 speaking, happy eyes and a mouth as open as her voice is loud.
     2  Asleep   her eyes closed, dozing: she listens only for "Hey Morgan, wake up", and wakes to 1 when she hears it.
-    3  Weather  for PLACE in ~/.config/heymorgan/screen.env (else Morgan's `home`), from Open-Meteo, every quarter
+    3  Weather  where this device stays, as Morgan has it (`heymorgan device place`), from Open-Meteo, every quarter
                 hour.
     4  Status   her link to the server, her models, the Claude account the Oracle uses, and the Dot itself.
 
@@ -512,11 +512,23 @@ def watch_levels(m: Morgan, path: str) -> None:
 ENV = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "heymorgan", "screen.env")
 
 
+CLIENT = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "heymorgan", "client.json")
+
+
+def device_place() -> str:
+    """Where this device stays, as Morgan has it (client.json's settings, `heymorgan device place "Clinton, NJ"`)."""
+    try:
+        return str((json.load(open(CLIENT, encoding="utf-8")).get("settings") or {}).get("place") or "")
+    except (OSError, ValueError):
+        return ""
+
+
 def settings() -> dict[str, str]:
     """screen.env, read afresh each time it is asked: KEY=value a line, # for a note.
 
-        PLACE=Clinton, NJ      the weather's place: a town (", state" or ", country" to choose among the same name),
-                               or "lat, lon"; not set, Morgan's own `home`
+        PLACE=Clinton, NJ      the weather's place, where Morgan has none for this device (`heymorgan device place`,
+                               which she uses for her own weather too): a town (", state" to choose among the same
+                               name), or "lat, lon"; not set either, Morgan's `home`
         UNITS=f                f or c; not set, Morgan's `weatherUnits`, else °F in the United States' time zones
         PINS=16,20,21,26       the GPIO of buttons 1 to 4, read when it starts
         SWIPE=reverse          a swipe the other way round, if the panel has it so
@@ -603,7 +615,9 @@ class Weather:
         with self.m.lock:
             cfg = dict(self.m.config)
         mine = settings()
-        home = (mine.get("PLACE") or str(cfg.get("home") or "")).strip()
+        # Morgan's own place for this device (heymorgan device place …), so she and the screen say one place's weather;
+        # else PLACE here; else her home.
+        home = (device_place() or mine.get("PLACE") or str(cfg.get("home") or "")).strip()
         if not home:
             with self.lock:
                 self.now, self.error = None, "No place set (PLACE in screen.env)"

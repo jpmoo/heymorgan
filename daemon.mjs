@@ -3011,6 +3011,12 @@ function wherePick() {
 }
 
 /** What the asking device's `where` says: its words as the device gives them, or null. */
+/** Where the asking device stays, if it says it stays somewhere (its `place` setting, 1.23): "" if it does not. */
+function fixedPlace() {
+  if (turnFrom && links.has(turnFrom)) return links.get(turnFrom).place ?? "";
+  return DESK ? String(DEVICE.place ?? "").trim() : "";
+}
+
 async function whereSaid() {
   const server = wherePick();
   if (!server) return null;
@@ -3029,6 +3035,9 @@ async function whereSaid() {
  * whereabouts: the Oracle is closed for the rest of the conversation.
  */
 async function locationTool() {
+  // A device that stays put: where it is, with nothing asked of it.
+  const fixed = fixedPlace();
+  if (fixed) return `The user is at their device, which stays in ${fixed}. Go by that.`;
   const got = await whereSaid();
   if (got && /About -?\d/.test(got.said)) {
     privateTurns = true;
@@ -3056,6 +3065,9 @@ async function weatherTool(args, said = "") {
     // and the device's own place comes before it ("Clinton, NJ" from memory became Clinton, Iowa, and stayed).
     const town = given.split(",")[0].trim().toLowerCase();
     const named = given && town && said.toLowerCase().includes(town) ? given : "";
+    // A device that stays put has its place, and nothing is asked: not where it is, nor the model's guess of a town.
+    const fixed = fixedPlace();
+    if (fixed && !named) return await weather.forecast(weather.coordinates(fixed) ?? await weather.geocode(fixed) ?? (() => { throw new Error(`no place called ${fixed}`); })(), units);
     let place = named ? await weather.geocode(named) : await whereNow();
     if (named && !place) return `No place called ${named} could be found. Ask the user which one they mean.`;
     if (!place && given && !named) place = await weather.geocode(given);
@@ -6007,7 +6019,9 @@ function remote(command, wait = 45_000) {
 async function connectHome() {
   const { WebSocket } = await import("ws");
   const link = new WebSocket(homeAddress(CLIENT.server), { handshakeTimeout: 8000 });
-  link.on("open", () => link.send(JSON.stringify({ hello: { key: CLIENT.key, device: CLIENT.device ?? hostname(), kind: CLIENT.kind ?? "laptop", can: abilities(), tools: deviceTools() } })));
+  link.on("open", () => link.send(JSON.stringify({ hello: { key: CLIENT.key, device: CLIENT.device ?? hostname(), kind: CLIENT.kind ?? "laptop", can: abilities(), tools: deviceTools(),
+    // A device that stays put (a speaker on a shelf) says where it is (1.23): its weather is there, never asked.
+    ...(DEVICE.place ? { place: String(DEVICE.place) } : {}) } })));
   link.on("message", (data) => {
     let message;
     try { message = JSON.parse(String(data)); } catch { return; }
@@ -6358,7 +6372,7 @@ if (ROLE === "server") {
         }
         clearTimeout(late);
         device = { name: found.name, kind: String(message.hello.kind ?? "client"), can: Array.isArray(message.hello.can) ? message.hello.can : [],
-          tools: message.hello.tools, servers: [] };
+          tools: message.hello.tools, servers: [], place: String(message.hello.place ?? "").trim() };
         links.set(link, device);
         if (BRAIN) offerDeviceTools(link, device);
         watchers.add(follower);

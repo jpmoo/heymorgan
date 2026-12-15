@@ -51,7 +51,7 @@ function oracleAccount(claude) {
 // mirrored to clients, on every client too.
 // The Oracle's model may still be chosen from a client; its program and tools may not.
 // Nor where a brain sends what its devices hear (speechUrl), or the key it gives there.
-export const LOCAL_ONLY = /^(tts|stt|play|record|camera|lights|speechUrl|speechKey|oracle|oracle\.(claude|tools|allowedTools)(\..*)?|mcpServers(\..*)?)$/;
+export const LOCAL_ONLY = /^(tts|stt|play|record|camera|lights|place|speechUrl|speechKey|oracle|oracle\.(claude|tools|allowedTools)(\..*)?|mcpServers(\..*)?)$/;
 
 export function createAdmin(d) {
   const sample = () => `Hello, I'm ${d.cfg.name}. This is how I would sound.`;

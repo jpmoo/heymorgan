@@ -1,10 +1,15 @@
 # Morgan's client protocol
 
-**Version 1.22**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.23**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.23** (2026-12-14): a device that stays put says where in its hello
+  (`place`, from its `place` setting: `heymorgan device place "Clinton, NJ"`).
+  Asked about the weather or where the user is, from that device, Morgan goes by
+  that place and asks nothing: not the device where it is, nor a town of the
+  model's guessing.
 - **1.22** (2026-12-14): `sleep [on|off]`, a device asleep: its wake word is
   still listened for, but what follows it is answered only if it is "wake up",
   and then by waking; anything else is let go of, unanswered and unrecorded. A
@@ -676,6 +681,8 @@ prefix is the proxy's to strip (see `docs/server-and-satellites.md`).
   `4003`; no hello in 5 seconds, close code `4001`.
 - The **device name is the key's**, not the `device` the client sends (which is
   ignored by the server). `kind` is free text, default `client`.
+- `place` (1.23), for a device that stays put: where it is, a town or "lat,
+  lon". Its weather and its user's whereabouts are that place.
 - `can` lists what the device can do for the server: `sight:<source>` for each
   source it may look through (`screen`, `clipboard`, `camera`, …), `files`
   if it has folders Morgan may read, and `mcp` if it runs MCP servers of its
