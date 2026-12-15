@@ -750,8 +750,10 @@ class Screens:
             return p
         p = self.picture(now)
         p.color = self.color
-        # Not on the weather or the status: their headings have that corner.
-        if self.shown in (self.FACE, self.MUTED):
+        # Not on the weather or the status (their headings have that corner), nor while she thinks (her bubbles do).
+        with self.m.lock:
+            thinking = self.m.state in ("thinking", "transcribing", "consulting")
+        if self.shown == self.MUTED or self.shown == self.FACE and not thinking:
             self.ring(p, now)
         return p
 
