@@ -320,11 +320,12 @@ WAVE_BIG = [" #", "# ", "# ", "# ", "# ", " #"]
 
 def waves(p: Picture, n: int, y: int = FACE_TOP) -> None:
     """Sound coming in, at both sides of her eyes: `n` arcs a side, 1 or 2."""
-    p.sprite(7, y + 3, WAVE_SMALL)
-    p.sprite(23, y + 3, [r[::-1] for r in WAVE_SMALL])
+    # Clear of her eyes even as they glance aside.
+    p.sprite(6, y + 3, WAVE_SMALL)
+    p.sprite(24, y + 3, [r[::-1] for r in WAVE_SMALL])
     if n >= 2:
-        p.sprite(4, y + 2, WAVE_BIG)
-        p.sprite(26, y + 2, [r[::-1] for r in WAVE_BIG])
+        p.sprite(3, y + 2, WAVE_BIG)
+        p.sprite(27, y + 2, [r[::-1] for r in WAVE_BIG])
 
 
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
@@ -817,11 +818,12 @@ class Screens:
             self.next_blink = now + (0.25 if self.again else random.uniform(2.5, 7))
         blinking = now >= self.next_blink
         # A glance to one side and back: every so often idle, oftener while she talks.
-        if state in ("idle", "speaking") and now >= self.next_look:
+        if state in ("idle", "listening", "speaking") and now >= self.next_look:
             self.look, self.look_until = random.choice((-1, 1)), now + random.uniform(0.7, 1.5)
             self.next_look = now + (random.uniform(1.5, 4) if state == "speaking" else random.uniform(6, 14))
-        look = self.look if now < self.look_until and state in ("idle", "speaking") else 0
-        if state == "idle":
+        look = self.look if now < self.look_until and state in ("idle", "listening", "speaking") else 0
+        if state in ("idle", "listening"):
+            # Her life idle, and listening the same: listening adds the sound coming in at her sides and your loudness.
             if now >= self.next_smile:
                 # Between her two gentler smiles only.
                 self.depth = 1 - min(1, self.depth)
@@ -835,10 +837,10 @@ class Screens:
                 emoticon(p, "wink", SMILES[min(1, self.depth)])
             else:
                 emoticon(p, "blink" if blinking else "eyes", SMILES[min(1, self.depth)], dx=look)
-        elif state == "listening":
-            # Listening: her gentle smile, and sound coming in at her sides — the outer waves too as you speak up.
-            emoticon(p, "blink" if blinking else "eyes", "smile0")
-            waves(p, 2 if (self.m.loud("user", 0.5) or 0.0) > 0.25 else 1)
+            if state == "listening":
+                loud = self.m.loud("user", 0.5) or 0.0
+                waves(p, 2 if loud > 0.25 else 1)
+                meter(p, loud)
         elif state in ("thinking", "transcribing", "consulting"):
             # Eyes up and aside, towards her thoughts; a mouth gone to one side; bubbles rising, one by one.
             quick = state == "consulting"
