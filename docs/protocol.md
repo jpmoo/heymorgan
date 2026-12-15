@@ -1,10 +1,14 @@
 # Morgan's client protocol
 
-**Version 1.24**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.25**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.25** (2026-12-15): a device's `client.json` may give `fallback`, the
+  server's address another way (`wss://app.schoolahead.today/heymorgan`, through
+  the internet), tried when `server` cannot be reached; `status` says `via` while
+  connected that way.
 - **1.24** (2026-12-15): `meeting`'s `follow` answers, beside each section's
   `points`, `from`: for each point, the numbers of the lines it draws on (their
   place in the `lines` sent), so a client can tell whose voice a point was and
