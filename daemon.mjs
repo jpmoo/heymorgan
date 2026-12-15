@@ -2060,9 +2060,13 @@ async function followMeeting(request) {
     + `\n\nSaid since you last wrote your notes:\n${said || "(nothing)"}`
     + "\n\nAnswer with:"
     + "\nsections: your running notes, whole, brought up to date: the meeting by subject, in the order they came up"
-    + (agenda.length ? " (titled as the agenda item where it is one)" : "")
+    + (agenda.length ? " (titled as the agenda item where the subject is that item, and only then; else a few words of your own)" : "")
     + ", each a few short points in your own words — what was said and where it was left. Keep what was there; add and amend. Leave out small talk."
     + " Each point is { text, from }: from, the numbers of the lines above ([n]) it draws on; [] for a point kept as it was, or drawn on none of them."
+    // Notes made up from half-heard talk (2026-12-15): only what the lines say, or nothing.
+    + " Write only what the lines plainly say. The words were heard by a machine: a line that is cut off, garbled or unclear is left out, never"
+    + " guessed at. Never add a name, number, date, decision, reason or outcome the lines do not state, and never explain or join up what was said"
+    + " beyond the lines. Every new point must draw on at least one line; if nothing new is clear, keep the notes as they were."
     + "\nremarks: only what is worth interrupting for, usually none: \"topic\" when the meeting has just moved to a new subject (name it);"
     + " \"hanging\" when something was raised and left without an answer or an owner; \"decided\" when something was just settled; \"task\" when someone just took something on."
     + " One short sentence each, never a quote. Never repeat what your notes already said."
