@@ -64,6 +64,8 @@ export function createAdmin(d) {
       oracleModel: d.cfg.oracle.model,
       // Read where the Oracle runs: on a client, config.get is answered by the server.
       oracleAccount: await oracleAccount(d.cfg.oracle?.claude),
+      // Where else the server can be reached, for devices whose usual way is blocked (1.26): told to each as it connects.
+      publicAddress: d.cfg.publicAddress ?? "",
       wakeWord: d.cfg.wakeWord, interruptWord: d.interruptWord(), followUpSeconds: d.cfg.followUpSeconds,
       endSilenceMs: d.cfg.endSilenceMs, hotkey: d.cfg.hotkey, sight: d.cfg.sight, folders: d.cfg.folders,
       knownVoicesOnly: d.cfg.knownVoicesOnly, voiceThreshold: d.cfg.voiceThreshold, similarFloor: d.cfg.similarFloor,

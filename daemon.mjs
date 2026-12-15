@@ -281,7 +281,7 @@ const BRAIN = ROLE !== "client";
 // Settings that are looked at each time they are used take effect as soon as
 // the file is saved, without waiting for the settings menu to be closed and
 // the daemon restarted. (Voices, servers and the microphone still need that.)
-const LIVE = ["home", "weatherUnits", "visionModel", "similarFloor", "knownVoicesOnly", "voiceThreshold", "userName", "folders", "sight", "pronunciations", "style", "followUpSeconds", "endSilenceMs", "recallScore", "consultLine", "wakeReply", "timeZone"];
+const LIVE = ["publicAddress", "home", "weatherUnits", "visionModel", "similarFloor", "knownVoicesOnly", "voiceThreshold", "userName", "folders", "sight", "pronunciations", "style", "followUpSeconds", "endSilenceMs", "recallScore", "consultLine", "wakeReply", "timeZone"];
 watchFile(configPath, { interval: 1000 }, () => {
   try {
     const saved = JSON.parse(readFileSync(configPath, "utf8"));
@@ -6020,6 +6020,19 @@ function remote(command, wait = 45_000) {
   });
 }
 
+/** The server's other address, as it says (1.26): kept as this device's fallback, in client.json, if it is new. */
+function learnFallback(address) {
+  const other = String(address ?? "").trim();
+  if (!other || other === CLIENT.fallback || other === CLIENT.server) return;
+  CLIENT.fallback = other;
+  try {
+    mkdirSync(dirname(CLIENT_FILE), { recursive: true });
+    writeFileSync(CLIENT_FILE, JSON.stringify(CLIENT, null, 2) + "\n", { mode: 0o600 });
+    chmodSync(CLIENT_FILE, 0o600);
+    console.error(`home: the server can also be reached at ${other}; kept, for when the usual way is blocked`);
+  } catch (error) { console.error(`home: ${other} not kept: ${error.message}`); }
+}
+
 // The server, and where else it can be reached (client.json's `fallback`, 1.25): its address through the internet,
 // for when the usual way is blocked (a school network that lets no Tailscale through, 2026-12-15). The usual way is
 // tried first, the other when it fails, and the usual way again whenever a connection ends.
@@ -6044,6 +6057,7 @@ async function connectHome() {
       welcomed = true;
       homeVia = address;
       console.error(`home: connected to ${address}`);
+      learnFallback(message.welcome.publicAddress);
       showLights();
       takeOffer(message.welcome.speech);
       // This machine's MCP servers may have finished starting after the hello went.
@@ -6397,7 +6411,9 @@ if (ROLE === "server") {
         console.error(`clients: ${device.name} connected from ${from}`);
         let saved = {};
         try { saved = JSON.parse(readFileSync(configPath, "utf8")); } catch { /* none yet */ }
-        return link.send(JSON.stringify({ welcome: { name: cfg.name, state, config: forClients(saved), speech: speechOffer(device) } }));
+        return link.send(JSON.stringify({ welcome: { name: cfg.name, state, config: forClients(saved), speech: speechOffer(device),
+          // Where else this server can be reached (1.26): each device keeps it as its fallback.
+          ...(cfg.publicAddress ? { publicAddress: String(cfg.publicAddress) } : {}) } }));
       }
       if (message.speech) {
         const { id, op, args } = message.speech;
