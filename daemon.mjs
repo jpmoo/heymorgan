@@ -2018,7 +2018,10 @@ const MEETING_WORDS = 24_000;
 async function followMeeting(request) {
   const op = request.op === "ask" ? "ask" : "follow";
   const list = (v, n = 60) => (Array.isArray(v) ? v : []).slice(0, n);
-  const lines = list(request.lines, 4000).map((l) => `${String(l?.who ?? "Someone").slice(0, 60)}: ${String(l?.text ?? "").trim()}`).filter((l) => !l.endsWith(": "));
+  // Numbered (1.24), by their place in what was sent: a point says which lines it draws on, so the client can tell
+  // whose voice it was.
+  const lines = list(request.lines, 4000).map((l, n) => `[${n}] ${String(l?.who ?? "Someone").slice(0, 60)}: ${String(l?.text ?? "").trim()}`).filter((l) => !l.endsWith(": "));
+  const sent = list(request.lines, 4000).length;
   // Only the latest of a long stretch: the notes so far stand for the rest.
   let said = lines.join("\n");
   if (said.length > MEETING_WORDS) said = `…${said.slice(-MEETING_WORDS)}`;
@@ -2046,7 +2049,8 @@ async function followMeeting(request) {
   const schema = {
     type: "object",
     properties: {
-      sections: { type: "array", items: { type: "object", properties: { title: { type: "string" }, points: { type: "array", items: { type: "string" } } }, required: ["title", "points"] } },
+      sections: { type: "array", items: { type: "object", properties: { title: { type: "string" }, points: { type: "array", items: { type: "object", properties: {
+        text: { type: "string" }, from: { type: "array", items: { type: "integer" } } }, required: ["text", "from"] } } }, required: ["title", "points"] } },
       remarks: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: ["topic", "hanging", "decided", "task"] }, text: { type: "string" } }, required: ["kind", "text"] } },
       covered: { type: "array", items: { type: "string" } },
     },
@@ -2058,6 +2062,7 @@ async function followMeeting(request) {
     + "\nsections: your running notes, whole, brought up to date: the meeting by subject, in the order they came up"
     + (agenda.length ? " (titled as the agenda item where it is one)" : "")
     + ", each a few short points in your own words — what was said and where it was left. Keep what was there; add and amend. Leave out small talk."
+    + " Each point is { text, from }: from, the numbers of the lines above ([n]) it draws on; [] for a point kept as it was, or drawn on none of them."
     + "\nremarks: only what is worth interrupting for, usually none: \"topic\" when the meeting has just moved to a new subject (name it);"
     + " \"hanging\" when something was raised and left without an answer or an owner; \"decided\" when something was just settled; \"task\" when someone just took something on."
     + " One short sentence each, never a quote. Never repeat what your notes already said."
@@ -2065,7 +2070,13 @@ async function followMeeting(request) {
     schema);
   const got = JSON.parse(answer);
   return {
-    sections: list(got.sections, 30).map((s) => ({ title: String(s?.title ?? "").trim(), points: list(s?.points, 30).map((p) => String(p).trim()).filter(Boolean) })).filter((s) => s.title && s.points.length),
+    // Points as text, as before; beside them (1.24) the numbers of the lines each draws on, within what was sent.
+    sections: list(got.sections, 30).map((s) => {
+      const points = list(s?.points, 30).map((p) => (typeof p === "string" ? { text: p, from: [] } : p))
+        .map((p) => ({ text: String(p?.text ?? "").trim(), from: list(p?.from, 40).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < sent) }))
+        .filter((p) => p.text);
+      return { title: String(s?.title ?? "").trim(), points: points.map((p) => p.text), from: points.map((p) => [...new Set(p.from)]) };
+    }).filter((s) => s.title && s.points.length),
     remarks: list(got.remarks, 6).map((r) => ({ kind: ["topic", "hanging", "decided", "task"].includes(r?.kind) ? r.kind : "topic", text: String(r?.text ?? "").trim() })).filter((r) => r.text),
     covered: list(got.covered, 40).map(String).filter((x) => agenda.includes(x)),
   };
