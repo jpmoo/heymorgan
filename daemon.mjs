@@ -22,6 +22,7 @@ import { McpClient } from "./mcp.mjs";
 import { BASICS, KOKORO, KOKORO_VOICES, STARTER_TOPICS, enrolPhrases, isHere, oracleEnv, serveHere, stopServingHere, TOOL_MODES, readOnly, serviceName, readSealed, toolAllowed, toolMode, writeSealed } from "./lib.mjs";
 import { fileURLToPath } from "node:url";
 import { Transcript, describe, describeThread } from "./history.mjs";
+import { Meetings, describeMeeting } from "./meetings.mjs";
 import * as wake from "./wake.mjs";
 import { LOCAL_ONLY, createAdmin } from "./admin.mjs";
 import * as reminders from "./reminders.mjs";
@@ -320,6 +321,7 @@ const turnNotes = () => [
   remembered.length || recalled.length
     ? `From earlier conversations, possibly relevant:\n${[...remembered.map((hit) => describeThread(hit)), ...recalled.map((hit) => describe(hit))].join("\n")}`
     : "",
+  metBefore.length ? `From meetings the user had (what each came to, as they reviewed it), possibly relevant:\n${metBefore.map((hit) => describeMeeting(hit)).join("\n\n")}` : "",
   memoryInFull() ? "" : `From your memory:\n${picked || "(nothing that bears on this)"}\n\nYour memory topics:\n${topicList()}`,
 ].filter(Boolean).join("\n\n");
 
@@ -522,7 +524,7 @@ const MORGAN_TOOLS = [{
   type: "function",
   function: {
     name: "search_conversations",
-    description: "Search everything said in earlier conversations, by subject, by date, or both. Not this conversation: all of it is"
+    description: "Search everything said in earlier conversations, and the meetings the user had (as they approved them), by subject, by date, or both. Not this conversation: all of it is"
       + " already in front of you, and it comes first for anything said here (\"what we've talked about\", \"from this chat\").",
     parameters: {
       type: "object",
@@ -2992,6 +2994,7 @@ async function mcpTool(name, given) {
 
 // ---------------------------------------------------------------- Morgan
 
+let meetings = null; // the meetings the user had (1.25), beside the transcript: a brain's only
 const transcript = new Transcript({
   // A trial run, with its own memory folder, keeps its own transcript too.
   // A client keeps no transcript (the server does), and never opens the one left
@@ -3002,6 +3005,7 @@ const transcript = new Transcript({
   url: cfg.ollama.url,
   model: cfg.embedModel,
 });
+if (BRAIN) meetings = new Meetings({ dir: transcript.dir, embed: (text) => transcript.embed(text), model: cfg.embedModel });
 
 let history = []; // user, assistant and tool messages, without the system prompt
 const INCOGNITO_FILE = join(transcript.dir, "incognito"); // that it is on, and nothing else
@@ -3111,6 +3115,7 @@ let lastFiled = 0; // the exchange most recently filed, for "that was wrong"
 let wasWeather = false; // the turn before was about the weather: one that follows it is too
 let used = []; // the tools called this turn, by name, for the journal
 let recalled = []; // earlier exchanges shown to the model this turn
+let metBefore = []; // meetings the user had, shown to the model this turn (1.25)
 let remembered = []; // and earlier threads
 let seen = ""; // what was looked at for this turn, before the model was asked
 let fresh = false; // this turn's answer drew on something live: a tool, Claude, a look
@@ -3118,7 +3123,7 @@ const lookups = new WeakSet(); // the user messages of turns answered from somet
 const exchangeOf = new WeakMap(); // a user message in the conversation -> the exchange it was filed as
 
 if (BRAIN) seedTopics();
-if (BRAIN) transcript.reindex();
+if (BRAIN) transcript.reindex().then(() => meetings?.reindex());
 // Not at once: the first thing said after a start should not have to wait behind this.
 if (BRAIN) setTimeout(() => backfillThreads().then(backfillLinks).catch((error) => console.error(`threads: ${error.message}`)), 30_000).unref();
 
@@ -3221,7 +3226,11 @@ async function searchTool(args) {
     limit: 8,
   });
   const about = args.query ? (await transcript.searchThreads({ query: String(args.query), to: began || Infinity, limit: 3, live: true })).filter((hit) => hit.score >= 0.45) : [];
-  const found = [...about.map((hit) => describeThread(hit, 500)), ...hits.map((hit) => describe(hit, 700))];
+  // The meetings (1.25): by what they were about, or all of those in the dates asked.
+  const from = day(args.from) ?? 0, to = day(args.to, true) ?? Infinity;
+  const met = !meetings ? [] : args.query ? (await meetings.search(String(args.query), { limit: 3 })).filter((hit) => hit.score >= 0.45 && hit.meeting.at >= from && hit.meeting.at < to)
+    : meetings.list.filter((m) => m.at >= from && m.at < to).slice(-6).map((meeting) => ({ meeting, score: 1 }));
+  const found = [...met.map((hit) => `A meeting: ${describeMeeting(hit, 2500)}`), ...about.map((hit) => describeThread(hit, 500)), ...hits.map((hit) => describe(hit, 700))];
   const result = found.length ? found.join("\n") : "Nothing was found.";
   emit({ type: "recall", topic: args.query ? `earlier talk: ${args.query}` : `earlier talk, ${args.from ?? ""} to ${args.to ?? ""}`, body: result.slice(0, 4000) });
   // Said with every answer: a briefing of "things we've talked about here" was made from earlier conversations alone, and
@@ -3276,6 +3285,7 @@ function deleteExchanges(times, withNotes) {
   if (gone.has(lastFiled)) lastFiled = 0;
   if (continuing && !transcript.threads.some((thread) => thread.id === continuing.id)) continuing = null;
   recalled = [];
+  metBefore = [];
   remembered = [];
   if (!history.some((message) => message.role === "user")) {
     history = [];
@@ -3662,6 +3672,9 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     // unasked, it gets repeated in place of looking again; so it is not shown,
     // and nothing is when the question is about now.
     recalled = timely ? [] : hits.filter((hit) => hit.score >= cfg.recallScore && !hit.item.live).slice(0, 3);
+    // A meeting the user had that bears on this (1.25): what it came to, as they approved it.
+    metBefore = timely || !meetings ? [] : (await meetings.search(text, { limit: 2 })).filter((hit) => hit.score >= cfg.recallScore);
+    if (process.env.HEYMORGAN_DEBUG) console.error("meetings", metBefore.map((hit) => `${hit.score.toFixed(2)} ${hit.meeting.title}`));
     if (mine !== turn) return;
     acted = false;
     seen = await settleProposal(text) + pickedUp;
@@ -4230,6 +4243,7 @@ function reset() {
   unfiled = 0;
   began = 0;
   recalled = [];
+  metBefore = [];
   remembered = [];
   seen = "";
   proposals = [];
@@ -5463,8 +5477,20 @@ function handle(line, socket) {
       // A meeting while it goes on (1.21): { op: "follow" | "ask", lines: [{ who, text }], sections?, agenda?, title?, people?,
       // notes?, question?, asked? } in; follow: { ok, sections: [{ title, points }], remarks: [{ kind, text }], covered }, ask:
       // { ok, answer } out. Nothing said, kept, remembered or recorded; never a quote.
+      // One had, as the user approved it (1.25): { op: "keep", id, at, title, people, text } kept, by id (again: replaced),
+      // and brought back when a turn is about it; { op: "drop", id } let go of; { op: "kept" } lists them, without the text.
       let request;
       try { request = JSON.parse(rest.join(" ")); } catch { return reply({ ok: false, error: "meeting wants JSON: { op, lines, … }" }); }
+      if (["keep", "drop", "kept"].includes(request.op)) {
+        if (!meetings) return reply({ ok: false, error: "meetings are kept by the brain" });
+        if (request.op === "kept") return reply({ ok: true, meetings: meetings.list.map((m) => ({ id: m.id, at: m.at, title: m.title, people: m.people, embedded: Boolean(m.v) })) });
+        if (!String(request.id ?? "").trim()) return reply({ ok: false, error: "a meeting needs its id" });
+        if (request.op === "drop") return reply({ ok: true, dropped: meetings.drop(String(request.id)) });
+        if (memoryHeld()) return reply({ ok: false, error: HELD });
+        if (!String(request.text ?? "").trim()) return reply({ ok: false, error: "nothing to keep" });
+        meetings.keep(request).then((m) => reply({ ok: true, id: m.id, embedded: Boolean(m.v) }), (error) => reply({ ok: false, error: error.message }));
+        return;
+      }
       followMeeting(request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
       return;
     }
