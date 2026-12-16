@@ -3106,7 +3106,7 @@ async function weatherTool(args, said = "") {
 // Oracle is not consulted again until the next one — the Oracle is sent the
 // conversation so far, and Morgan's replies would carry what it read.
 let privateTurns = false;
-const PRIVATE_TOOLS = /__(work_patterns|work_log|where|health)$/;
+const PRIVATE_TOOLS = /__(work_patterns|work_log|where|health|health_history|gut_check)$/;
 const INCOGNITO_ORACLE = "Claude was not asked: Morgan is incognito, and Claude keeps a record of what it is sent. Answer from what you know and say that it may be out of date.";
 const PRIVATE_REFUSAL = "Not asked. This conversation holds the user's activity record, whereabouts or health, from their device, which stay with you and never go to Claude. Tell the user, in a sentence, that Claude cannot be consulted in this conversation and that a new conversation can; then answer from what you have, if you can.";
 let began = 0; // when the conversation in progress started
