@@ -2752,6 +2752,9 @@ const PUTS_OFF = /\b(i(['’]d| would| will|['’]ll)? (need|have) to (check|loo
 const ORACLE_RELAY = "Claude answered as follows. Give the user this answer now. Speak to them directly, as you: never of them by name or as he, she or they, even where Claude's wording does. Do not say that it comes from Claude: give the substance, as the answer. Do not say what you did or are about to do, do not restate their question, and do not offer alternatives they did not ask about. If Claude says it does not know or cannot tell, say that it could not tell, and stop: never put an answer of your own in its place, and never give anything as Claude's that it did not say.";
 const YES = /^(yes|yeah|yep|yup|sure|ok|okay|alright|all right|right|correct|absolutely|definitely|please)?( ?(yes|please|do it|do that|go ahead|go for it|go on|confirm|confirmed|thats right|that is right|thats correct|sounds good|thats fine|fine))*( ?(please|thanks|thank you))?$/;
 
+/** A yes with a change after it ("yes but don't make it due", "yeah, and put the notes in"); never one taken back. */
+const YES_BUT = /^(yes|yeah|yep|yup|sure|ok|okay|alright|all right)\b(?! no\b)(?!.*\b(wait|hold on|hang on|cancel|never ?mind|stop|scratch that|not yet|dont do (it|that|anything))\b)/;
+
 // Called with the user's words at the start of each turn. Returns what the
 // model should be told about the proposal, if there was one.
 async function settleProposal(text) {
@@ -2769,6 +2772,16 @@ async function settleProposal(text) {
   const waiting = proposals;
   proposals = [];
   const list = waiting.map(({ name, args }) => `${name} with ${JSON.stringify(args)}`).join("; ");
+  if (said && YES_BUT.test(said) && !YES.test(said)) {
+    // "Yes, but no due date": agreement to the proposal with their change made. Nothing is carried out on these words;
+    // the model calls again with the change, and that call goes ahead on this yes if all it names was in the question,
+    // in what was proposed, or in what they just said. Without this a change was asked about again, and again.
+    for (const { name } of waiting) emit({ type: "confirm", name, done: false });
+    const asked = history.filter((message) => message.role === "assistant" && message.content).at(-1)?.content ?? "";
+    agreedTo = [asked, ...waiting.filter(({ name }) => !TAKES_AWAY.test(name)).map(({ args }) => JSON.stringify(args)), text].join(" ");
+    return `You had proposed: ${list}. The user said yes, with a change: "${text.trim()}". Nothing has been done yet. Call the `
+      + "tools again now, with exactly their change made and nothing else new: it goes ahead on this yes. Do not ask again.";
+  }
   if (!said || !YES.test(said)) {
     for (const { name } of waiting) emit({ type: "confirm", name, done: false });
     return `You had proposed: ${list}. The user did not plainly agree, so NONE of it has been done and the proposal is dropped. `
@@ -2891,10 +2904,20 @@ function pare(name, args) {
   const required = new Set(schema.required ?? []);
   const spoken = plain(history.filter((message) => message.role === "user").map((message) => message.content).join(" "));
   const dayNamed = /\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|month|due|by the|\d{1,2}(st|nd|rd|th)|january|february|march|april|may|june|july|august|september|october|november|december)\b/.test(spoken);
+  // What Morgan just said, when the user points back at it ("add all of those notes you gave me"): talking points made
+  // a turn before were stripped from the task as words the user never spoke, and the task went without them.
+  const lastAsked = plain(history.filter((message) => message.role === "user").at(-1)?.content ?? "");
+  const pointsBack = /\b(that|those|these|them|it all|all of (it|that|those|them)|everything|what you (said|gave|wrote|made|told)|your (notes|points|list|answer))\b/.test(lastAsked);
+  const said = pointsBack ? new Set(plain(history.filter((message) => message.role === "assistant" && message.content)
+    .slice(-4).map((message) => String(message.content)).join(" ")).split(" ")) : new Set();
+  const echoes = (value) => {
+    const all = plain(value).split(" ").filter(Boolean);
+    return all.length >= 8 && all.filter((word) => said.has(word)).length >= 0.9 * all.length;
+  };
   const grounded = (value) => {
     if (typeof value === "string") {
       if (/^\d{4}-\d{2}-\d{2}/.test(value)) return dayNamed;
-      return value.trim().length < 3 || plain(value).split(" ").every((word) => spoken.includes(word));
+      return value.trim().length < 3 || plain(value).split(" ").every((word) => spoken.includes(word)) || echoes(value);
     }
     if (Array.isArray(value)) return value.length > 0 && value.every(grounded);
     return true; // numbers and switches are left alone
