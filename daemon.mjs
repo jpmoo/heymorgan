@@ -3125,13 +3125,13 @@ async function weatherTool(args, said = "") {
 }
 
 // Talaris's record of what the user does (its activity tools, through its MCP),
-// where the user is (its `where`), and their health from their tracker (its `health`), never reach the Oracle: once Morgan has read either in a conversation, the
-// Oracle is not consulted again until the next one — the Oracle is sent the
-// conversation so far, and Morgan's replies would carry what it read.
+// where the user is (its `where`), and their health from their tracker (its `health`), never reach the Oracle: once Morgan
+// has read any of them in a conversation, the Oracle is sent only the user's own question, never the conversation so far
+// (Morgan's replies would carry what it read), until the next conversation. It used to be closed outright, and a route
+// asked about after a look at the user's health went unanswered.
 let privateTurns = false;
 const PRIVATE_TOOLS = /__(work_patterns|work_log|where|health|health_history|gut_check)$/;
 const INCOGNITO_ORACLE = "Claude was not asked: Morgan is incognito, and Claude keeps a record of what it is sent. Answer from what you know and say that it may be out of date.";
-const PRIVATE_REFUSAL = "Not asked. This conversation holds the user's activity record, whereabouts or health, from their device, which stay with you and never go to Claude. Tell the user, in a sentence, that Claude cannot be consulted in this conversation and that a new conversation can; then answer from what you have, if you can.";
 let began = 0; // when the conversation in progress started
 let unfiled = 0; // exchanges since memory was last brought up to date
 let lastFiled = 0; // the exchange most recently filed, for "that was wrong"
@@ -3785,8 +3785,8 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     // Other facts about the world go to it too, unless the router is switched off.
     const kind = current || sorted.oracle ? "current"
       : cfg.router && sorted.about === "world" && !lookup && !sums && !guarded && !files.length ? "world" : null;
-    if ((kind === "current" || kind === "world") && (privateTurns || incognito)) {
-      did("consult_oracle", { question: text }, incognito ? INCOGNITO_ORACLE : PRIVATE_REFUSAL);
+    if ((kind === "current" || kind === "world") && incognito) {
+      did("consult_oracle", { question: text }, INCOGNITO_ORACLE);
     } else if (kind === "current" || kind === "world") {
       setState("consulting");
       let answer = "";
@@ -4107,8 +4107,8 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
           result = await memoryTool(call.function.name, call.function.arguments ?? {});
           // Its own memory changed is a change made: a reply saying so is true, not one to be sent back.
           if (["remember", "rewrite_topic"].includes(call.function.name) && /^(Saved|Rewrote|Deleted)/.test(result)) acted = true;
-        } else if (privateTurns || incognito) {
-          result = incognito ? INCOGNITO_ORACLE : PRIVATE_REFUSAL;
+        } else if (incognito) {
+          result = INCOGNITO_ORACLE;
         } else if (sorted && !sorted.oracle && !["world", "current"].includes(sorted.about) && !told.length) {
           // The sorter's word on what a turn needs governs the Oracle, whoever asks for it: a turn about the user's own
           // things (their weather, read from Morgan's own tool) went to the Oracle anyway, for a town the device never said.
@@ -4118,7 +4118,8 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
         } else {
           if (!spoke) enqueue(cfg.consultLine);
           setState("consulting");
-          const question = String(call.function.arguments?.question ?? text);
+          // A conversation holding what stays with Morgan: the user's own words go, never the model's, which could carry it.
+          const question = privateTurns ? text : String(call.function.arguments?.question ?? text);
           emit({ type: "consult", question });
           const answer = await consultOracle(question);
           if (mine !== turn) return;
@@ -4176,7 +4177,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     emit({ type: "filed", t: filed });
     // How the turn went, for the journal: how it was sorted and what was called — never what was said.
     console.error(`turn: ${[sorted.about ?? "unsorted", ...["follows", "weather", "where", "lookup", "sum", "change"].filter((key) => sorted[key])].join(" ")}`
-      + `; tools: ${used.length ? used.join(", ") : "none"}${privateTurns ? "; Claude closed" : ""}`);
+      + `; tools: ${used.length ? used.join(", ") : "none"}${privateTurns ? "; Claude sent the question only" : ""}`);
     transcript.add({
       t: filed,
       user: text,
@@ -4458,9 +4459,10 @@ function stopOracle() {
 function consultOracle(question, quick = false) {
   // The last guard: whatever asked, a conversation that has read the activity record is not sent.
   if (incognito) return Promise.resolve(INCOGNITO_ORACLE);
-  if (privateTurns) return Promise.resolve("Claude was not asked: this conversation holds the user's activity record, which stays with Morgan.");
   // The Oracle gets the conversation so far: the question alone often leans
-  // on something said earlier.
+  // on something said earlier. Not once the conversation holds the user's activity record, whereabouts or health: then
+  // the question alone, which is the user's own words (the callers see to it), and nothing Morgan said or read.
+  if (privateTurns) return oracles[quick ? "quick" : "full"].ask(`${cfg.name}'s question for you${cfg.userName ? ` (asked on behalf of ${cfg.userName})` : ""}:\n${question}`);
   const recent = history
     .filter((message) => message.role !== "tool" && message.content)
     .slice(-8)
