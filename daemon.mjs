@@ -2940,9 +2940,15 @@ function unwrapped(value) {
   if (Array.isArray(value)) return value.map(unwrapped);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unwrapped(v)]));
   if (typeof value !== "string") return value;
-  const t = value.trim();
-  if (t.length < 2 || t[0] !== '"' || t.at(-1) !== '"') return value;
-  try { const inner = JSON.parse(t); return typeof inner === "string" ? inner : value; } catch { return value; }
+  // As often as it was wrapped: twice-encoded, one unwrapping left a quoted line with \\n in it, and a checklist went
+  // into a daily note as that (2026-12-21).
+  let out = value;
+  for (let i = 0; i < 4; i++) {
+    const t = out.trim();
+    if (t.length < 2 || t[0] !== '"' || t.at(-1) !== '"') break;
+    try { const inner = JSON.parse(t); if (typeof inner !== "string") break; out = inner; } catch { break; }
+  }
+  return out;
 }
 
 /** The connected services the user's words name: a service's name, or its first word ("Hermes" of "HermesNotes"). */
