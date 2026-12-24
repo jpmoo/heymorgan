@@ -4727,9 +4727,30 @@ function microphone() {
   return mics.includes(preferred) ? preferred : mics[0] ?? null;
 }
 
+/**
+ * PipeWire's own client settings with one added, in a folder for the canceller alone: numbers too small to matter
+ * taken as nothing. Once anything had been played, what its filters remembered of it faded into such numbers and never
+ * out of them, and a processor is slow with those: a fifth of a core from then on, for as long as Morgan ran, where it
+ * is a twenty-fifth without (measured 2026-12-24; what it hears is the same). Null, and it runs as PipeWire has it,
+ * where the settings are not to be found.
+ */
+function cancellerConf() {
+  try {
+    const own = ["/etc/pipewire/client.conf", "/usr/share/pipewire/client.conf"].find((path) => existsSync(path));
+    const text = readFileSync(own, "utf8");
+    const eased = text.replace(/^context\.properties = \{$/m, "$&\n    cpu.zero.denormals = true");
+    if (eased === text) return null;
+    const dir = join(process.env.XDG_RUNTIME_DIR ?? "/tmp", "heymorgan-canceller");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, "client.conf"), eased);
+    return dir;
+  } catch { return null; }
+}
+
 function startCanceller() {
   if (!cfg.echoCancel) return;
-  canceller = spawn("pw-cli", [], { stdio: ["pipe", "ignore", "ignore"] });
+  const conf = cancellerConf();
+  canceller = spawn("pw-cli", [], { stdio: ["pipe", "ignore", "ignore"], env: conf ? { ...process.env, PIPEWIRE_CONFIG_DIR: conf } : process.env });
   canceller.on("error", () => { canceller = null; });
   canceller.on("exit", () => { canceller = null; });
   const from = microphone();
