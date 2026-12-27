@@ -19,7 +19,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { McpClient } from "./mcp.mjs";
-import { BASICS, KOKORO, KOKORO_VOICES, STARTER_TOPICS, enrolPhrases, isHere, oracleEnv, serveHere, stopServingHere, TOOL_MODES, readOnly, serviceName, readSealed, toolAllowed, toolMode, writeSealed } from "./lib.mjs";
+import { BASICS, KOKORO, KOKORO_VOICES, STARTER_TOPICS, enrolPhrases, addresses, isHere, onNetworkChange, stillThere, oracleEnv, serveHere, stopServingHere, TOOL_MODES, readOnly, serviceName, readSealed, toolAllowed, toolMode, writeSealed } from "./lib.mjs";
 import { fileURLToPath } from "node:url";
 import { Transcript, describe, describeThread } from "./history.mjs";
 import { Meetings, describeMeeting } from "./meetings.mjs";
@@ -6027,6 +6027,7 @@ function brainAsk(op, args = {}, wait = 30_000) {
       clearTimeout(timer);
       if (answer.error) reject(new Error(answer.error)); else resolve(answer.result ?? {});
     });
+    stillThere(homeLink);
     homeLink.send(JSON.stringify({ speech: { id, op, args } }));
   });
 }
@@ -6094,8 +6095,18 @@ function remote(command, wait = 45_000) {
     const id = ++nextCommand;
     const timer = setTimeout(() => { replies.delete(id); resolve({ ok: false, error: "The server took too long to answer." }); }, wait);
     replies.set(id, (answer) => { clearTimeout(timer); resolve(answer); });
+    stillThere(homeLink);
     homeLink.send(JSON.stringify({ id, command }));
   });
+}
+
+// Another network, or awake again: a connection made from an address this machine no longer has is dead, whatever it
+// looks like; any other is asked whether it still answers.
+function networkChanged() {
+  if (!homeLink) return;
+  const from = homeLink._socket?.localAddress?.replace(/^::ffff:/, "");
+  if (from && !addresses().has(from)) return homeLink.terminate();
+  stillThere(homeLink);
 }
 
 async function connectHome() {
@@ -6416,6 +6427,7 @@ async function clientCommand(command, rest, line, reply) {
 if (ROLE === "client") {
   if (!CLIENT.key) console.error(`home: ${CLIENT_FILE} names a server but gives no key; ask the server for one with \`heymorgan access add <device>\``);
   connectHome();
+  onNetworkChange(networkChanged);
 }
 
 if (ROLE === "server") {
@@ -6455,6 +6467,8 @@ if (ROLE === "server") {
         clearTimeout(late);
         device = { name: found.name, kind: String(message.hello.kind ?? "client"), can: Array.isArray(message.hello.can) ? message.hello.can : [],
           tools: message.hello.tools, servers: [], place: String(message.hello.place ?? "").trim() };
+        // It is back: an earlier connection of its own that never said goodbye is let go, if nobody answers there.
+        for (const [other, { name }] of links) if (name === device.name) stillThere(other);
         links.set(link, device);
         if (BRAIN) offerDeviceTools(link, device);
         watchers.add(follower);

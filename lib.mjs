@@ -4,12 +4,12 @@
 
 import { CLIENT_FILE, CONFIG_HOME, HOUSED, ROLE, ROOT, SHARE, TRIAL } from "./env.mjs"; // first: it settles where things are kept
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, networkInterfaces } from "node:os";
 import { createAccess } from "./access.mjs";
 
 export { CONFIG_HOME };
@@ -292,4 +292,52 @@ export function stopServingHere() {
   if (TRIAL || !brainInstalled()) return false;
   spawnSync("systemctl", ["--user", "disable", "--now", "heymorgan-brain.service"], { stdio: "ignore" });
   return true;
+}
+
+/*
+ * Whether the other end of a connection is still there. A machine that slept
+ * and woke on another network holds a socket that looks open and says nothing
+ * otherwise for a quarter of an hour (2026-12-26). Asked only when there is a
+ * reason to (the network changed, something is about to be sent), never on a
+ * clock: one WebSocket ping, which every client answers by itself, and no
+ * answer in time drops the connection, for `close` to see to. Asked before
+ * something is sent, not after, as the answer would wait behind it; and bytes
+ * coming in, or an earlier thing still going out, are answer enough.
+ */
+const asking = new WeakSet();
+export function stillThere(link, within = 8000) {
+  if (link.readyState !== 1 || asking.has(link)) return;
+  asking.add(link);
+  const read = link._socket?.bytesRead, left = link.bufferedAmount;
+  link.ping();
+  setTimeout(() => {
+    asking.delete(link);
+    if (link.readyState === 1 && link._socket?.bytesRead === read && link.bufferedAmount >= left) link.terminate();
+  }, within).unref?.();
+}
+
+/** This machine's network addresses. */
+export const addresses = () => new Set(Object.values(networkInterfaces()).flat().map((entry) => entry.address));
+
+/*
+ * Told when this machine's addresses change (another network, or back from
+ * sleep): the system says so through `ip monitor`, which sits silent until
+ * then. It also speaks when an address is only renewed, which is let pass.
+ * Without `ip`, never told: what is sent is still asked after.
+ */
+export function onNetworkChange(then, { settle = 2000, command = ["ip", "monitor", "address"], now = addresses } = {}) {
+  const said = () => [...now()].sort().join(" ");
+  let was = said(), timer = null, moved = false;
+  const watcher = spawn(command[0], command.slice(1), { stdio: ["ignore", "pipe", "ignore"] });
+  watcher.on("error", () => {});
+  watcher.stdout.on("data", () => {
+    // Gone and back again before it settles is a change too: the sleep between.
+    const is = said();
+    if (is !== was) { was = is; moved = true; }
+    if (!moved) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { moved = false; was = said(); then(); }, settle);
+  });
+  process.on("exit", () => watcher.kill());
+  return watcher;
 }
