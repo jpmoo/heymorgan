@@ -5312,6 +5312,8 @@ function handle(line, socket) {
       return reply({ ok: true, asleep });
     case "toggle":
       // While listening: send what has been said so far, or give up if nothing has.
+      // Asked to listen while muted: unmuted, rather than "listening" with the microphone shut.
+      if (!active && muted) setMuted(false);
       if (!active) startActive(cfg.noSpeechSeconds);
       else if (utterance) endUtterance();
       else stopActive();
