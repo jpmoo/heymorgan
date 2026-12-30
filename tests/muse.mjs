@@ -79,6 +79,23 @@ try {
   check("something else from the model: said", !odd.ok && /something else/.test(odd.error ?? ""), JSON.stringify(odd));
   const no = await muse({ ...at, choices: [] }), many = await muse({ ...at, choices: Array.from({ length: 13 }, () => at.choices[0]) });
   check("1 to 12 choices", !no.ok && !many.ok && /1 to 12/.test(many.error ?? ""), JSON.stringify(many));
+
+  const notice = (o) => command(`notice ${JSON.stringify({ title: "Fees", what: "email", text: "Hi Dana, I'll send them Friday.", ...o })}`);
+  says = { finished: true, why: " It has an ending. " };
+  const f = await notice({ op: "finished", task: "Email Dana" });
+  check("notice: finished, and of which task", f.ok && f.finished === true && f.why === "It has an ending." && asked.at(-1).messages[1].content.startsWith("The task: Email Dana\n"), JSON.stringify(f));
+  says = { finished: false, why: "no" };
+  check("notice: not finished, no why", (await notice({ op: "finished", task: "x" })).why === "");
+  says = { promises: [{ text: "Send Dana the fees", due: "2027-01-01" }, { text: "Call Sam", due: "soon" }, { text: "", due: "" }] };
+  const p = await notice({ op: "promises", today: "2026-12-30" });
+  check("notice: promises, a day only where it is one", p.ok && JSON.stringify(p.promises) === '[{"text":"Send Dana the fees","due":"2027-01-01"},{"text":"Call Sam","due":""}]', JSON.stringify(p));
+  check("notice: the days named", asked.at(-1).messages[1].content.startsWith("Today is Wednesday 2026-12-30. Tomorrow is Thursday 2026-12-31. Then Friday 2027-01-01,"), asked.at(-1).messages[1].content.slice(0, 120));
+  says = { which: 2, why: "Last year's fees" };
+  const e = await notice({ op: "earlier", earlier: [{ title: "Boats", text: "a" }, { title: "Fees 2025", text: "b" }] });
+  check("notice: which was written before", e.ok && e.which === 2 && e.why === "Last year's fees", JSON.stringify(e));
+  says = { which: 4, why: "x" };
+  check("notice: one there is not", (await notice({ op: "earlier", earlier: [{ title: "Boats", text: "a" }] })).which === 0);
+  check("notice: an op it has not, and none earlier", !(await notice({ op: "toString" })).ok && !(await notice({ op: "earlier", earlier: [] })).ok);
   const bad = await command("muse not json");
   check("not JSON: said", !bad.ok && /muse wants JSON/.test(bad.error ?? ""));
 } finally {
