@@ -1912,6 +1912,9 @@ async function distillMeeting(lines, request) {
       `Part ${index + 1} of ${parts.length} of a meeting, as said. Write plain notes of it: what was discussed, what was decided, `
       + `and every task someone took on or was given, with who, and any day named. Keep the speakers' labels as they are.${planned}${jotted}\n\nThe words:\n${text}`, null)))).join("\n\n");
   const projects = (Array.isArray(request.projects) ? request.projects : []).map(String).slice(0, 80);
+  // What each project is (1.27), for telling which of them the meeting as a whole was about.
+  const projectsAbout = (Array.isArray(request.projectsAbout) ? request.projectsAbout : [])
+    .map((p) => ({ title: String(p?.title ?? ""), about: String(p?.about ?? "").trim().slice(0, 300) })).filter((p) => p.about && projects.includes(p.title));
   const people = (Array.isArray(request.people) ? request.people : []).map(String).slice(0, 80);
   const today = String(request.today ?? new Date().toISOString().slice(0, 10));
   const schema = {
@@ -1925,8 +1928,9 @@ async function distillMeeting(lines, request) {
       todos: { type: "array", items: { type: "object", properties: {
         text: { type: "string" }, who: { type: "string" }, project: { type: "string" }, due: { type: "string" },
       }, required: ["text", "who", "project", "due"] } },
+      concerns: { type: "array", items: { type: "object", properties: { project: { type: "string" }, why: { type: "string" } }, required: ["project", "why"] } },
     },
-    required: ["summary", "topics", "notReached", "outcome", "decisions", "todos"],
+    required: ["summary", "topics", "notReached", "outcome", "decisions", "todos", "concerns"],
   };
   // A meeting continued after a break (1.15): what the earlier part came to, the start the new words go onto.
   const before = request.before && typeof request.before === "object" ? request.before : null;
@@ -1954,6 +1958,10 @@ async function distillMeeting(lines, request) {
     + "\ntodos: each task someone took on or was asked to do, as a short imperative (\"Send Dina the revised quote\"). who: the label or name of whoever is to do it, as given, or \"\" if no one was named."
     + ` project: one of these exactly, only if the meeting plainly concerns it, else "": ${projects.length ? projects.map((p) => JSON.stringify(p)).join(", ") : "(none)"}.`
     + " due: YYYY-MM-DD only if a day or deadline was clearly said (work out a weekday or \"next Friday\" from today), else \"\". Never guess a date."
+    + (projects.length ? "\nconcerns: the projects, of those same names exactly, that the meeting was about: one a good part of it was spent on, or that it moved forward, not one"
+      + " only mentioned or that shares a word with it. The surest first, three at most, usually one; [] if none plainly fits. why: what in the meeting says so, in under twelve words."
+      + (projectsAbout.length ? ` What some of them are: ${projectsAbout.map((p) => `${JSON.stringify(p.title)}: ${p.about}`).join("; ")}.` : "")
+      : "\nconcerns: [].")
     + (people.length ? `\nPeople who may be mentioned by name: ${people.join(", ")}.` : "")
     + planned
     + jotted
@@ -1974,6 +1982,8 @@ async function distillMeeting(lines, request) {
       project: projects.includes(String(t?.project ?? "")) ? String(t.project) : "",
       due: day.test(String(t?.due ?? "")) ? String(t.due) : "",
     })).filter((t) => t.text),
+    concerns: (Array.isArray(got.concerns) ? got.concerns : []).map((c) => ({ project: String(c?.project ?? ""), why: String(c?.why ?? "").trim() }))
+      .filter((c, i, all) => projects.includes(c.project) && all.findIndex((x) => x.project === c.project) === i).slice(0, 3),
   };
 }
 // A meeting's draft revised at the user's word, in review (`revise`, 1.16). The words are read to understand what
