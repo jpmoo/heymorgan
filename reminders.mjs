@@ -108,6 +108,13 @@ export function calendar(now = Date.now()) {
   return lines.join("; ");
 }
 
+// The day and the time now, as the model is told them with each turn.
+export function now(at = Date.now()) {
+  const day = new Date(at).toLocaleDateString("en-US", { weekday: "long" });
+  return `Now: it is ${new Date(at).toLocaleString("en-US", { dateStyle: "full", timeStyle: "short" })}. Today is ${day}.`
+    + " Do not bring up the day, the date or the hour unless asked, or unless the answer turns on it.";
+}
+
 // The weekdays named in what the user said, each with its date.
 export function daysNamed(text, now = Date.now()) {
   const found = [];

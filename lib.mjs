@@ -341,3 +341,21 @@ export function onNetworkChange(then, { settle = 2000, command = ["ip", "monitor
   process.on("exit", () => watcher.kill());
   return watcher;
 }
+
+/**
+ * What a model wrote, up to where it began to go round: a sentence said already ends it. One stopped at its limit
+ * (`cut`) ends at its last whole sentence; "" if it had none.
+ */
+export function unlooped(text, cut = false) {
+  const whole = String(text ?? "").trim();
+  if (!cut) return whole;
+  const seen = new Set(), out = [];
+  for (const [sentence] of whole.matchAll(/[^.!?\n]+(?:[.!?]+["'\u201d\u2019)]*(?=\s|$)|\n+)/g)) {
+    const plain = sentence.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!plain) continue;
+    if (seen.has(plain)) break;
+    seen.add(plain);
+    out.push(sentence.trim());
+  }
+  return out.join(" ");
+}

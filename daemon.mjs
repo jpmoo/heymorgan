@@ -19,7 +19,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { McpClient } from "./mcp.mjs";
-import { BASICS, KOKORO, KOKORO_VOICES, STARTER_TOPICS, enrolPhrases, addresses, isHere, onNetworkChange, stillThere, oracleEnv, serveHere, stopServingHere, TOOL_MODES, readOnly, serviceName, readSealed, toolAllowed, toolMode, writeSealed } from "./lib.mjs";
+import { BASICS, KOKORO, KOKORO_VOICES, STARTER_TOPICS, enrolPhrases, addresses, isHere, onNetworkChange, stillThere, oracleEnv, serveHere, stopServingHere, TOOL_MODES, readOnly, serviceName, readSealed, toolAllowed, toolMode, unlooped, writeSealed } from "./lib.mjs";
 import { fileURLToPath } from "node:url";
 import { Transcript, describe, describeThread } from "./history.mjs";
 import { Meetings, describeMeeting } from "./meetings.mjs";
@@ -315,7 +315,7 @@ const turnNotes = () => [
   quiet
     ? "This turn was typed, and your answer will be read on screen, not heard: use markdown where it helps (lists, bold, code blocks, links), and be as long as the question deserves, no longer."
     : "This turn was spoken, and your answer will be heard: plain spoken sentences, no markdown, lists, headings, code, emoji or URLs. Be brief, usually one to three sentences, and say more only when asked.",
-  `It is ${new Date().toLocaleString("en-US", { dateStyle: "full", timeStyle: "short" })}. The dates: ${reminders.calendar()}.`,
+  `The dates, for when a day is named: ${reminders.calendar()}.`,
   interviewing ? INTERVIEW_PROMPT : "",
   seen.trim(),
   remembered.length || recalled.length
@@ -323,6 +323,9 @@ const turnNotes = () => [
     : "",
   metBefore.length ? `From meetings the user had (what each came to, as they reviewed it), possibly relevant:\n${metBefore.map((hit) => describeMeeting(hit)).join("\n\n")}` : "",
   memoryInFull() ? "" : `From your memory:\n${picked || "(nothing that bears on this)"}\n\nYour memory topics:\n${topicList()}`,
+  // Last, and the day again by itself: said before the table of dates, tomorrow's line in it was taken for today, and a
+  // Tuesday's hello was answered with "the last big Wednesday of the year" (2026-12-29).
+  reminders.now(),
 ].filter(Boolean).join("\n\n");
 
 // Speech done on this machine: whisper.cpp, Kokoro (kept loaded by a helper)
@@ -1661,6 +1664,13 @@ async function replyThink() {
 }
 
 /**
+ * The most a description may run to. With no end to it, one picture the model could not stop describing held the AI
+ * server, which answers one at a time, until the three minutes were up — and was asked for again at once, so that
+ * nothing else was answered, Morgan's own turns among them (2026-12-29).
+ */
+const DESCRIPTION_MOST = 1000;
+
+/**
  * A file's words described (protocol 1.7, `describe` with `text`): in two or
  * three sentences, what the file is and what it is about, naming the people,
  * places and projects in it — by the chat model. For Talaris, which shows it
@@ -1679,7 +1689,7 @@ async function describeText(text, name, what = "file") {
   const response = await fetch(`${cfg.ollama.url}/api/chat`, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(180_000),
     body: JSON.stringify({
-      model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0 },
+      model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0, num_predict: DESCRIPTION_MOST },
       messages: [{
         role: "user",
         content: ask + words,
@@ -1687,7 +1697,8 @@ async function describeText(text, name, what = "file") {
     }),
   });
   if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
-  return String((await response.json()).message?.content ?? "").trim();
+  const got = await response.json();
+  return unlooped(got.message?.content, got.done_reason === "length");
 }
 
 /**
@@ -1710,7 +1721,7 @@ async function groupStories(items) {
   const response = await fetch(`${cfg.ollama.url}/api/chat`, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(100_000),
     body: JSON.stringify({
-      model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0 },
+      model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0, num_predict: 4000 },
       format: {
         type: "object",
         properties: {
@@ -1747,7 +1758,7 @@ async function describePicture(base64, question) {
   const response = await fetch(`${cfg.ollama.url}/api/chat`, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(180_000),
     body: JSON.stringify({
-      model: visionModel(), stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0 },
+      model: visionModel(), stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0, num_predict: DESCRIPTION_MOST },
       messages: [{
         role: "user",
         content: "Describe this picture for someone looking for it among their files: what kind of picture it is, and what it shows — "
@@ -1758,7 +1769,8 @@ async function describePicture(base64, question) {
     }),
   });
   if (!response.ok) throw new Error(`Ollama answered ${response.status}${response.status === 400 ? ` — ${visionModel()} may not take pictures` : ""}`);
-  return String((await response.json()).message?.content ?? "").trim();
+  const got = await response.json();
+  return unlooped(got.message?.content, got.done_reason === "length");
 }
 
 // Memory held (protocol 1.6, `memory.hold`): while a demo is shown, nothing said
