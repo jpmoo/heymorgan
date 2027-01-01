@@ -5140,7 +5140,7 @@ function onFrame(frame) {
     preroll.push(frame);
     if (preroll.length > PREROLL) preroll.shift();
     loudRun = loud ? loudRun + 1 : 0;
-    if (loudRun >= 5) utterance = { frames: preroll, quietMs: 0, t: Date.now() };
+    if (loudRun >= 5) utterance = { frames: preroll, levels: [], quietMs: 0, t: Date.now() };
     else if (active && Date.now() - active.since > active.patience * 1000) {
       if (enrolling) { emit({ type: "enroll", name: enrolling.name, cancelled: true }); enrolling = null; }
       // Nothing more came: what was heard with the interruption is the whole turn.
@@ -5151,6 +5151,12 @@ function onFrame(frame) {
     return;
   }
   utterance.frames.push(frame);
+  // A noise that began and does not stop (a fan) is the room's, not speech: speech has gaps, so what the quietest tenth
+  // of the last three seconds stays above is the background now. Without this, one utterance ran a whole minute, with
+  // whatever was said during it lost in the middle.
+  utterance.levels.push(level);
+  if (utterance.levels.length > 100) utterance.levels.shift();
+  if (utterance.levels.length === 100) floor = Math.max(floor, [...utterance.levels].sort((a, b) => a - b)[10]);
   utterance.quietMs = loud ? 0 : utterance.quietMs + 30;
   const seconds = utterance.frames.length * 0.03;
   // An interruption has to be caught quickly, so it is checked in short pieces.
