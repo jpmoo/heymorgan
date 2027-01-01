@@ -116,6 +116,9 @@ export function createAdmin(d) {
       return { restart: true };
     },
 
+    // Whether this device listens (1.30), and when it stops by itself: { on?, below? (battery %, 0 never), plugged? }.
+    "client.listen": (args = {}) => { d.client.listen(args); return { listening: d.client.get().listening }; },
+
     // ------------------------------------------------------------ devices (on a brain)
     // Every device that may reach this brain: a key each, connected or not. A new key is shown once.
     "devices.list": () => d.devices.list(),

@@ -1544,7 +1544,7 @@ async function fileTool(name, args) {
 // ---------------------------------------------------------------- events
 
 let state = "idle"; // idle | listening | transcribing | thinking | consulting | speaking
-let muted = false; // this device's microphone, muted by its button (or `heymorgan mute`)
+let muted = false; // this device not listening, whatever the reason (why, and for how long: "whether it listens")
 // Asleep (1.22): the wake word is still listened for, but only "wake up" after it is taken; anything else is let go of,
 // unanswered and unrecorded. Set by a device's screen (its lights helper says "sleep" and "wake") or `sleep`.
 let asleep = false;
@@ -4868,7 +4868,7 @@ let checkingWake = false;
 let meter = 0;
 let spokenTurn = false; // the turn in progress came from the microphone
 
-// PipeWire's echo canceller, loaded for as long as the daemon runs: a second
+// PipeWire's echo canceller, loaded for as long as this device listens: a second
 // microphone with whatever the speakers are playing subtracted from it. The
 // system's own default devices are left as they are.
 const CLEAN_MIC = "heymorgan.mic";
@@ -4915,13 +4915,22 @@ function cancellerConf() {
 function startCanceller() {
   if (!cfg.echoCancel) return;
   const conf = cancellerConf();
-  canceller = spawn("pw-cli", [], { stdio: ["pipe", "ignore", "ignore"], env: conf ? { ...process.env, PIPEWIRE_CONFIG_DIR: conf } : process.env });
-  canceller.on("error", () => { canceller = null; });
-  canceller.on("exit", () => { canceller = null; });
+  const child = canceller = spawn("pw-cli", [], { stdio: ["pipe", "ignore", "ignore"], env: conf ? { ...process.env, PIPEWIRE_CONFIG_DIR: conf } : process.env });
+  // One stopped and another started since: the old one's end is not the new one's.
+  const gone = () => { if (canceller === child) canceller = null; };
+  child.on("error", gone);
+  child.on("exit", gone);
+  child.stdin.on("error", () => {});
   const from = microphone();
   canceller.stdin.write("load-module libpipewire-module-echo-cancel { library.name = aec/libspa-aec-webrtc monitor.mode = true"
     + ` capture.props = { node.name = heymorgan.ec.capture node.passive = true${from ? ` target.object = "${from}"` : ""} }`
     + ` source.props = { node.name = ${CLEAN_MIC} node.description = "Morgan microphone (echo cancelled)" priority.session = 1 } }\n`);
+}
+
+function stopCanceller() {
+  const child = canceller;
+  canceller = null;
+  child?.kill("SIGTERM");
 }
 
 // Whose voice. Done where this device's speech is: by the brain, which keeps
@@ -5031,8 +5040,10 @@ const interruptWord = () => (cfg.interruptWord === undefined ? cfg.name : cfg.in
 const busy = () => state === "speaking" || state === "thinking" || state === "consulting";
 
 function openMic() {
-  if (mic || muted) return;
-  const command = cfg.record.replace("{target}", canceller ? `--target ${CLEAN_MIC}` : "");
+  // Not listening, it opens for a turn asked for by hand (the key, the button), and only for that.
+  if (mic || (muted && !active)) return;
+  const plain = canceller || !cfg.echoCancel || !cfg.record.includes("{target}") ? null : microphone();
+  const command = cfg.record.replace("{target}", canceller ? `--target ${CLEAN_MIC}` : plain ? `--target '${plain.replace(/'/g, "")}'` : "");
   const child = spawn("sh", ["-c", "exec " + command], { stdio: ["ignore", "pipe", "ignore"] });
   mic = child;
   rest = Buffer.alloc(0);
@@ -5325,9 +5336,9 @@ function phraseMatch(text, phrase) {
 function startActive(patience, said = "") {
   if (!DESK) return; // a server has no microphone; its clients listen
   interrupt();
+  active = { since: Date.now(), patience, said };
   openMic();
   resetUtterance();
-  active = { since: Date.now(), patience, said };
   quiet = false; // what follows is spoken
   setState("listening");
 }
@@ -5335,7 +5346,7 @@ function startActive(patience, said = "") {
 function stopActive(next = "idle") {
   if (!active) return;
   active = null;
-  if (!cfg.wakeWord && !interruptWord()) closeMic();
+  if (muted || (!cfg.wakeWord && !interruptWord())) closeMic();
   setState(next);
 }
 
@@ -5422,17 +5433,18 @@ function handle(line, socket) {
       return reply({ ok: false, error: "access add <device> | list | remove <device>" });
     }
     case "mute":
-      // mute [on | off]: this device's microphone, as the button's hold does.
-      setMuted(rest[0] === "off" ? false : rest[0] === "on" ? true : !muted);
-      return reply({ ok: true, muted });
+      // mute [on | off]: whether this device listens, as the button's hold does; kept over restarts.
+      // mute on | off hold (1.30): for now only, whatever was chosen left as it is (Talaris, while a meeting is listened to).
+      if (rest[1] === "hold") setHeld(rest[0] !== "off");
+      else setMuted(rest[0] === "off" ? false : rest[0] === "on" ? true : !muted);
+      return reply({ ok: true, ...hearing() });
     case "sleep":
       // sleep [on | off] (1.22): only "wake up", after the wake word, is answered, and that by waking.
       setAsleep(rest[0] === "off" ? false : rest[0] === "on" ? true : !asleep);
       return reply({ ok: true, asleep });
     case "toggle":
       // While listening: send what has been said so far, or give up if nothing has.
-      // Asked to listen while muted: unmuted, rather than "listening" with the microphone shut.
-      if (!active && muted) setMuted(false);
+      // While it does not listen, this is one turn by hand: the microphone opens for it and is shut after (openMic).
       if (!active) startActive(cfg.noSpeechSeconds);
       else if (utterance) endUtterance();
       else stopActive();
@@ -5768,7 +5780,7 @@ function handle(line, socket) {
     case "status":
       return reply({
         ok: true, state, name: cfg.name, model: cfg.ollama.model, oracle: cfg.oracle.model,
-        ...speechStatus(), wakeWord: cfg.wakeWord, wakeEngine: spot ? "spotter" : "transcribe", muted, asleep, interviewing, incognito, memoryHeld: heldForDemo(), mcpTools: mcpTools.map((tool) => tool.function.name), topics: topics().map((topic) => topic.name),
+        ...speechStatus(), wakeWord: cfg.wakeWord, wakeEngine: spot ? "spotter" : "transcribe", ...hearing(), asleep, interviewing, incognito, memoryHeld: heldForDemo(), mcpTools: mcpTools.map((tool) => tool.function.name), topics: topics().map((topic) => topic.name),
       });
     case "watch":
       watchers.add(socket);
@@ -5863,7 +5875,16 @@ const admin = createAdmin({
     get: () => ({
       role: ROLE, server: CLIENT.server ?? "", device: CLIENT.device ?? hostname(), hasKey: Boolean(CLIENT.key), connected: Boolean(homeLink),
       brainHere: ROLE === "server" || ROLE === "local" || isHere(CLIENT.server), housed: HOUSED,
+      // Whether this device listens, and when it stops by itself (1.30).
+      ...(DESK ? { listening: { on: !muted, why: whyNot(), below: listening.below, plugged: listening.plugged, battery: Boolean(battery()) } } : {}),
     }),
+    listen({ on, below, plugged }) {
+      if (!DESK) throw new Error("Morgan has no microphone here.");
+      if (below !== undefined) listening.below = Math.min(95, Math.max(0, Math.round(Number(below)) || 0));
+      if (plugged !== undefined) listening.plugged = plugged === true;
+      if (below !== undefined || plugged !== undefined) { overBattery = false; saveListening(); checkBattery(); }
+      if (typeof on === "boolean") setMuted(!on);
+    },
     set({ here, server, key, device }) {
       if (here) return serveHere({ device });
       mkdirSync(dirname(CLIENT_FILE), { recursive: true });
@@ -6615,7 +6636,7 @@ async function clientCommand(command, rest, line, reply) {
   if (command === "status" && answer?.ok) {
     // The server's state, with what this client hears and speaks with.
     Object.assign(answer, { role: "client", server: CLIENT.server, device: CLIENT.device ?? hostname(), ...speechStatus(), wakeWord: cfg.wakeWord,
-      wakeEngine: spot ? "spotter" : "transcribe", muted, asleep, wakeLevel: lastWakeLevel, micOffset: Number(cfg.micOffset) || 0 });
+      wakeEngine: spot ? "spotter" : "transcribe", ...hearing(), asleep, wakeLevel: lastWakeLevel, micOffset: Number(cfg.micOffset) || 0 });
   }
   if (answer?.ok === false && ["say", "type", "ask"].includes(command)) cannotReach(answer.error, command === "say");
   return reply(answer ?? { ok: false, error: "no answer" });
@@ -6714,13 +6735,108 @@ if (ROLE === "server") {
     link.on("error", () => {});
   });
 }
+// ---------------------------------------------------------------- whether it listens
+//
+// Listening for the wake word costs a laptop's battery all the time it is awake: the canceller, the
+// microphone and the speakers held open, and the spotter. Not listening, all of it is stopped, not only unheard. It is
+// so when the user said so (kept over restarts), while it is held (a meeting listened to: for now only), or by the
+// battery: at or below a level, or whenever it is not plugged in. Started by hand on a low battery, it listens until
+// that reason has gone and come again. The rest of Morgan carries on: typed to, speaking, and asked by its key.
+
+const LISTENING = join(dirname(CLIENT_FILE), "listening.json");
+const listening = { off: false, below: 0, plugged: false, ...readListening() };
+let onHold = false;
+let batteryWants = false; // the battery is a reason not to
+let overBattery = false; // started by hand in spite of it
+
+function readListening() {
+  try {
+    const kept = JSON.parse(readFileSync(LISTENING, "utf8"));
+    return { off: kept.off === true, below: Number(kept.below) || 0, plugged: kept.plugged === true };
+  } catch { return {}; }
+}
+
+function saveListening() {
+  try {
+    mkdirSync(dirname(LISTENING), { recursive: true });
+    writeFileSync(LISTENING, JSON.stringify(listening) + "\n", { mode: 0o600 });
+  } catch (error) { console.error(`listening: not kept (${error.message})`); }
+}
+
+/** This machine's battery: { level, plugged }, or null without one. A mouse's or a pen's is not the machine's. */
+function battery() {
+  const root = process.env.HEYMORGAN_POWER ?? "/sys/class/power_supply";
+  const read = (name, what) => { try { return readFileSync(join(root, name, what), "utf8").trim(); } catch { return ""; } };
+  let names = [];
+  try { names = readdirSync(root); } catch { return null; }
+  const own = names.find((name) => read(name, "type") === "Battery" && read(name, "scope") !== "Device" && read(name, "capacity") !== "");
+  if (!own) return null;
+  const mains = names.some((name) => read(name, "type") !== "Battery" && read(name, "online") === "1");
+  return { level: Number(read(own, "capacity")), plugged: mains || read(own, "status") !== "Discharging" };
+}
+
+function batterySays() {
+  if (!listening.plugged && !listening.below) return false;
+  const now = battery();
+  return Boolean(now) && !now.plugged && (listening.plugged || now.level <= listening.below);
+}
+
+const whyNot = () => (listening.off ? "off" : onHold ? "held" : batteryWants && !overBattery ? "battery" : null);
+const hearing = () => ({ muted, why: whyNot(), held: onHold });
+
+function startListening() {
+  if (!cfg.wakeWord && !interruptWord()) return;
+  closeMic(); // one opened for a turn by hand hears the speakers too
+  if (!canceller) startCanceller();
+  // The canceller's microphone takes a moment to appear.
+  setTimeout(openMic, canceller ? 1500 : 0);
+}
+
+let toldWhy = null;
+function settleListening() {
+  const why = whyNot();
+  if (Boolean(why) === muted && why === toldWhy) return;
+  const was = muted;
+  toldWhy = why;
+  muted = Boolean(why);
+  if (muted && !was) { stopActive(); closeMic(); stopCanceller(); }
+  if (!muted && was) startListening();
+  // A device that heard nothing is not weighed when the wake word is heard elsewhere.
+  if (ROLE === "client" && homeLink?.readyState === 1) homeLink.send(JSON.stringify({ can: abilities() }));
+  emit({ type: "muted", on: muted, why });
+  showLights();
+  console.error(`microphone: ${muted ? `not listening (${why})` : "listening again"}`);
+}
+
+function checkBattery() {
+  batteryWants = batterySays();
+  if (!batteryWants) overBattery = false;
+  settleListening();
+}
+
+/** The user's own word, kept. Starting it is for now, over a meeting's hold and the battery's. */
+function setMuted(on) {
+  listening.off = Boolean(on);
+  if (!on) { onHold = false; overBattery = batteryWants; }
+  saveListening();
+  settleListening();
+}
+
+function setHeld(on) {
+  onHold = Boolean(on);
+  settleListening();
+}
+
 if (DESK) {
-  startCanceller();
   startSpotter();
   startVoices();
+  batteryWants = batterySays();
+  toldWhy = whyNot();
+  muted = Boolean(toldWhy);
+  if (muted) console.error(`microphone: not listening (${toldWhy})`);
+  else startListening();
   startLights();
-  // The canceller's microphone takes a moment to appear.
-  if (cfg.wakeWord || interruptWord()) setTimeout(openMic, canceller ? 1500 : 0);
+  setInterval(checkBattery, 15_000).unref();
 }
 if (BRAIN) connectMcpServers();
 
@@ -6784,16 +6900,6 @@ function setAsleep(on) {
   console.error(`sleep: ${asleep ? "asleep, listening only for wake up" : "awake"}`);
 }
 
-function setMuted(on) {
-  muted = Boolean(on);
-  if (muted) { stopActive(); closeMic(); } else if (cfg.wakeWord || interruptWord()) openMic();
-  // A muted device heard nothing, so it is not weighed when the wake word is heard elsewhere.
-  if (ROLE === "client" && homeLink?.readyState === 1) homeLink.send(JSON.stringify({ can: abilities() }));
-  emit({ type: "muted", on: muted });
-  showLights();
-  console.error(`microphone: ${muted ? "muted" : "listening again"}`);
-}
-
 // ---------------------------------------------------------------- hotkey
 //
 // A runtime bind, not a line in hyprland.conf: Hyprland forgets it whenever
@@ -6832,7 +6938,7 @@ setInterval(() => {
 function shutdown() {
   closeMic();
   bindEscape(false);
-  canceller?.kill("SIGTERM");
+  stopCanceller();
   ownSpeech.stop();
   brainSpeech?.stop();
   lightsHelper?.kill("SIGTERM");

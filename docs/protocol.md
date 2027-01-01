@@ -1,10 +1,15 @@
 # Morgan's client protocol
 
-**Version 1.29**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.30**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.30** (2027-01-01): **whether a device listens** is kept over restarts, and
+  when it does not, its microphone and echo canceller are stopped. It stops by
+  itself by the battery: `client.listen`, `listening` in `client.get`. `mute`
+  takes `hold`; it, `status` and the `muted` event say `why`. `toggle` while
+  not listening is one turn, and no longer starts it listening.
 - **1.29** (2026-12-30): `notice <json>`: whether what the user wrote is the
   whole of a task, what they say in it they will do, and which older thing of
   theirs is about the same matter: for Talaris's Musings.
@@ -340,7 +345,7 @@ conversation that was nothing else); `recent` and `threads` do not.
 | `voices` | — | `{ ok, installed, where, enrolled: [name…], prints: [{ name, t, own }], only, threshold, checks: [{ t, seconds, name, score, need, ok }] }`. `where` (1.11) is `brain` when the brain checks this device's voices, `here` when the device does; `own` marks a voice taught for this device only, used here in place of the shared one. `only` is whether voices not taught are ignored; `checks` the last 30 voice checks. |
 | `enroll <name> [--here \| --everywhere] [--aloud] [--device <device>]` | Teach a voice: the next six things said (each at least 1.5 s) are taken as samples, then the voiceprint is saved. Starts listening. Emits `enroll` as it goes, and `{ type: "enroll", name, saved }` at the end (`shared`, `device` or `here`). With the brain checking voices (1.11), a voice not yet taught anywhere is kept for every device; one taught already is kept as this device's own; `--here` keeps it as this device's own regardless, `--everywhere` replaces the shared one. `--aloud`: Morgan says each line for its person to repeat. `--device`: started on that device, which says the lines (one with no screen). | `{ ok, state }`, or `{ ok: false, error }` when the voice model is not installed where the device's speech is done, the brain cannot be reached, or no name was given |
 | `forget-voice <name> [--everywhere]` | Delete a voiceprint: this device's own if it has one (the shared one is then used here again), otherwise the shared one; `--everywhere`, both. | As `voices` |
-| `mute [on\|off]` | This device's microphone (1.11), as a speaker's button held down does; no argument flips it. A muted device does not listen, and is not weighed when other devices hear the wake word. Emits `muted`. | `{ ok, muted }` |
+| `mute [on\|off] [hold]` | Whether this device listens (1.11), as a speaker's button held down does; no argument flips it. Kept over restarts (1.30); with `hold`, for now only, and the user's own choice left as it is. A muted device does not listen, and is not weighed when other devices hear the wake word. Emits `muted`. | `{ ok, muted, why, held }`, `why` being `off`, `held`, `battery` or `null` |
 
 ### Reminders, status, settings
 
@@ -376,7 +381,7 @@ missed while not connected is gone (use `recent` to catch up on the record).
 | `level` | `who`: `user` \| `morgan`, `value`: 0–1 | The loudness of the microphone while listening (every other block of audio), or of Morgan's voice while speaking (every 50 ms, timed to the playback). A `morgan` value of 0 marks the end of Morgan's speech. |
 | `voice` | `name` (or `null`), `score` | A voice check, when only known voices are listened to: whose voice it was, and whether it passed (`name` is `null` if not). |
 | `enroll` | `name`, then `count` and `want`, or `cancelled: true`, or `saved` (1.11: `shared`, `device` or `here`) | A sample of a voice being taught was taken, the teaching was stopped, or the voice was kept. |
-| `muted` | `on` (1.11) | The device's microphone was muted or unmuted (its button, or `mute`). |
+| `muted` | `on` (1.11), `why` (1.30) | The device stopped listening or started again (its button, `mute`, or the battery). |
 | `asleep` | `on` (1.22) | The device went to sleep or woke (`sleep`, its screen, or "wake up" said after the wake word). |
 | `user` | `text`, `at`, `when` | What the user said or typed, as Morgan took it. Attached files are listed after the text, each on a line starting "📎 ". |
 | `kind` | `kind`, and any of `follows`, `lookup`, `sum`, `oracle`, `change`, `reminder`, `keep`, `look`, `earlier`, `files` that are true | How the turn was sorted. Diagnostic; not meant for display. |
@@ -445,7 +450,8 @@ had. On a client the server's setting is the one that counts.
 
 | Op | Args | Reply fields |
 |---|---|---|
-| `client.get` | — | `role`, `server`, `device`, `hasKey`, `connected`, `brainHere`, `housed` |
+| `client.get` | — | `role`, `server`, `device`, `hasKey`, `connected`, `brainHere`, `housed`; on a device, `listening: { on, why, below, plugged, battery }` (1.30) |
+| `client.listen` | `on?`, `below?`, `plugged?` | `listening`, as above. `below`: stop at this battery percentage or under, 0 never; `plugged`: listen only when plugged in. This device's own, taken up at once (1.30) |
 | `client.set` | `here: true`, or `server`, `key`; and `device` | `restart: true` |
 
 `brainHere` (1.11) is whether this device's brain is on this machine (its
