@@ -144,7 +144,7 @@ export function createSpeech(cfg, { socket = join(RUNTIME, "heymorgan-tts.sock")
     get ready() {
       const kokoro = kokoroUp;
       return {
-        stt: Boolean(cfg.stt), tts: Boolean(kokoro || cfg.tts), voiceprints: Boolean(extractor),
+        stt: Boolean(cfg.stt), tts: Boolean(kokoro || cfg.tts), voiceprints: Boolean(extractor), kokoro: existsSync(join(KOKORO, "model.onnx")),
         engine: kokoro ? "kokoro" : "piper", voice: kokoro ? cfg.kokoroVoice : cfg.voice, rate: kokoro ? KOKORO_RATE : piperRate(cfg.voice),
       };
     },
@@ -211,6 +211,10 @@ export function createSpeech(cfg, { socket = join(RUNTIME, "heymorgan-tts.sock")
   };
   return speech;
 }
+
+// Whether Kokoro is where speech is made, by what is `ready` there: it says so (1.30). A service from before it did is
+// taken to have it unless it is speaking with Piper when asked for Kokoro; one not answering has not said it lacks it.
+export const hasKokoro = (ready, engine) => ready.kokoro ?? !(ready.tts && ready.engine === "piper" && engine === "kokoro");
 
 // Speech asked of a speech service (`node speech.mjs serve` elsewhere).
 export function remoteSpeech(url, key = "", cfg = {}) {

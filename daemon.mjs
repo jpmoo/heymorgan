@@ -32,7 +32,7 @@ import { calculate } from "./calc.mjs";
 import * as weather from "./weather.mjs";
 import { createAccess } from "./access.mjs";
 import { closest, deviceStore, voiceStore } from "./speaker.mjs";
-import { SPEECH_DEFAULTS, createSpeech, remoteSpeech } from "./speech.mjs";
+import { SPEECH_DEFAULTS, createSpeech, hasKokoro, remoteSpeech } from "./speech.mjs";
 import { turnsOf } from "./turns.mjs";
 
 const HOME = homedir();
@@ -5849,6 +5849,8 @@ async function voicesStatus() {
 
 const admin = createAdmin({
   cfg, defaults, LIVE, interruptWord, thinkLevels,
+  // Asked of where speech is made, which may be another machine: this one's disk does not say.
+  kokoro: () => hasKokoro((brainSpeech ?? ownSpeech).ready, cfg.engine),
   topics, readTopic, writeTopic, topicPath, slug,
   documents, documentPath, pictures, picturePath,
   projectsOf, labelNotes, projectServer,

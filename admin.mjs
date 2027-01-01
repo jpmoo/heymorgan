@@ -9,7 +9,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BASICS, CONFIG, KOKORO, KOKORO_VOICES, PIPER, TOOL_MODES, VOICES, loadConfig, oracleEnv, readOnly, readSealed, saveConfig, toolMode, voiceFile, voiceRate, writeSealed } from "./lib.mjs";
+import { BASICS, CONFIG, KOKORO_VOICES, PIPER, TOOL_MODES, VOICES, loadConfig, oracleEnv, readOnly, readSealed, saveConfig, toolMode, voiceFile, voiceRate, writeSealed } from "./lib.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUNTIME = process.env.XDG_RUNTIME_DIR ?? "/tmp";
@@ -207,7 +207,7 @@ export function createAdmin(d) {
 
     // ------------------------------------------------------------ voice out
     "voice.list": () => ({
-      kokoroInstalled: existsSync(join(KOKORO, "model.onnx")),
+      kokoroInstalled: d.kokoro(),
       engine: d.cfg.engine, kokoroVoice: d.cfg.kokoroVoice, kokoroSpeed: d.cfg.kokoroSpeed, piperVoice: d.cfg.voice,
       kokoro: KOKORO_VOICES,
       piper: existsSync(VOICES) ? readdirSync(VOICES).filter((file) => file.endsWith(".onnx")).map((file) => file.slice(0, -5)).sort() : [],

@@ -10,6 +10,8 @@ surprise someone building on it, a **Note** says so.
   itself by the battery: `client.listen`, `listening` in `client.get`. `mute`
   takes `hold`; it, `status` and the `muted` event say `why`. `toggle` while
   not listening is one turn, and no longer starts it listening.
+  `voice.list` says `kokoroInstalled` of where speech is made, a speech service
+  included (which says `kokoro` in its `/status`).
 - **1.29** (2026-12-30): `notice <json>`: whether what the user wrote is the
   whole of a task, what they say in it they will do, and which older thing of
   theirs is about the same matter: for Talaris's Musings.
