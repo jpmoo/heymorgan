@@ -205,6 +205,10 @@ export function createAdmin(d) {
     "reminders.list": () => ({ now: Date.now(), reminders: d.reminders.list() }),
     "reminders.cancel": ({ id }) => { d.reminders.cancel(id); return { now: Date.now(), reminders: d.reminders.list() }; },
 
+    // By a button (1.31): a timer so many seconds from now, with words or none; and one put off, or brought nearer.
+    "reminders.add": ({ seconds, text }) => { d.reminders.add(Number(seconds), String(text ?? "")); return { now: Date.now(), reminders: d.reminders.list() }; },
+    "reminders.move": ({ id, seconds }) => { d.reminders.move(String(id), Number(seconds)); return { now: Date.now(), reminders: d.reminders.list() }; },
+
     // ------------------------------------------------------------ voice out
     "voice.list": () => ({
       kokoroInstalled: d.kokoro(),

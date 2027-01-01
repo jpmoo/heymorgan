@@ -5938,6 +5938,22 @@ const admin = createAdmin({
       reminders.save(due);
       for (const entry of gone) emit({ type: "reminder", cancelled: true, id: entry.id, text: entry.text });
     },
+    add: (seconds, words) => {
+      const at = Date.now() + reminders.span(seconds) * 1000;
+      const text = words.replace(/\s+/g, " ").trim().slice(0, 200);
+      due.push({ id: randomUUID().slice(0, 8), at, text, made: Date.now() });
+      reminders.save(due);
+      emit({ type: "reminder", set: true, text, when: reminders.when(at) });
+    },
+    // So many seconds later, or sooner (less than nothing); never into the past.
+    move: (id, seconds) => {
+      const entry = due.find((other) => other.id === id);
+      if (!entry) throw new Error("that timer is no longer set");
+      if (!Number.isFinite(seconds) || Math.abs(seconds) > reminders.LONGEST_S) throw new Error("how much longer was not clear");
+      entry.at = Math.max(Date.now() + 1000, entry.at + seconds * 1000);
+      reminders.save(due);
+      emit({ type: "reminder", set: true, text: entry.text, when: reminders.when(entry.at) });
+    },
   },
   // Settings the running daemon cannot simply pick up: start again, once the answer has gone.
   // A server's service restarts it when it exits (Restart=always).

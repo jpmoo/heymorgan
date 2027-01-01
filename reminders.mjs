@@ -57,6 +57,13 @@ export function resolve(parts, now = Date.now()) {
   return at.getTime();
 }
 
+// A length of time asked for by a button, in seconds; an error for one that is none, or longer than a year.
+export const LONGEST_S = 366 * 86_400;
+export function span(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > LONGEST_S) throw new Error("how long from now was not clear");
+  return Math.round(seconds);
+}
+
 // "at 3:30 PM today (in 42 minutes)", "tomorrow at 8:00 AM", "on Thursday 15 October at 9:00 AM"
 export function when(at, now = Date.now()) {
   const then = new Date(at);

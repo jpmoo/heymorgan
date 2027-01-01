@@ -1,10 +1,12 @@
 # Morgan's client protocol
 
-**Version 1.30**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.31**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.31** (2027-01-01): **timers by a button**: `reminders.add` sets one,
+  `reminders.move` puts one off or brings it nearer.
 - **1.30** (2027-01-01): **whether a device listens** is kept over restarts, and
   when it does not, its microphone and echo canceller are stopped. It stops by
   itself by the battery: `client.listen`, `listening` in `client.get`. `mute`
@@ -518,6 +520,8 @@ Memory ops emit no events.
 |---|---|---|
 | `reminders.list` | — | `reminders`, as the `reminders` command |
 | `reminders.cancel` | `id` | `reminders`, what is left |
+| `reminders.add` | `seconds` (from now, at most a year), `text?` (none: a plain timer) | `reminders`, with it among them. Emits `reminder` `set` (1.31) |
+| `reminders.move` | `id`, `seconds` (later; less than 0, sooner) | `reminders`. Never into the past: at the soonest, a second from now. Emits `reminder` `set` (1.31) |
 | `log.recent` | `count` (default 200, at most 500) | `lines: [{ t, level, text, at }]`, `at` being the time of day |
 
 ### Voice out and voices heard
