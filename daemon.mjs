@@ -5093,6 +5093,8 @@ function onFrame(frame) {
   if (calibrating) { floor += level / 10; calibrating--; return; }
   recent.push(frame);
   if (recent.length > 66) recent.shift();
+  // A voice being taught, and the next line being said for the user to repeat: that is her voice, not a sample of theirs.
+  if (enrolling && state === "speaking") return resetUtterance();
   if (!active && state === "transcribing") return resetUtterance();
   // Shut, it hears no wake word (and no interrupting word): the turn it was already in carries on.
   if (!active && lidShut()) return resetUtterance();
