@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Jeff Moore
-"""Morgan on a small screen with four buttons beside it (Argon's POD: 320x240), in phosphor green on black.
+"""Morgan on a small screen with four buttons beside it (Argon's POD: 320x240), in the style and color chosen on it.
 
 A `lights` helper (daemon.mjs, startLights), as lights.py is: Morgan starts it, keeps it running, and tells it its
 state, one word a line on stdin (idle, listening, transcribing, thinking, consulting, speaking, muted, asleep,
@@ -17,12 +17,18 @@ The buttons choose the screen:
     2  Asleep   her eyes closed, dozing: she listens only for "Hey Morgan, wake up", and wakes to 1 when she hears it.
     3  Weather  where this device stays, as Morgan has it (`heymorgan device place`), from Open-Meteo, every quarter
                 hour.
-    4  Status   her link to the server, her models, the Claude account she asks with, and the Dot itself.
+    4  Status   her link to the server, her models, the Claude account she asks with, and the Dot itself. Again, or a
+                touch, its second page: the style (blocks, round lamps, a CRT, a Nixie's glowing wire, or smooth) and
+                the color, each chosen with a touch. The first time there it asks for two marks to be touched, to learn
+                where the panel feels what it shows.
 
 A bell in the top right corner of her face and the clock while any timer or reminder is set; ringing as one goes off.
 
 On 3 or 4 she still listens; "Hey Morgan" brings her face back. Away from the server, her face shows it with
 crossed-out eyes, and the status says so.
+
+A picture is how bright each pixel is, put in the chosen color as it goes to the panel; the curved styles are laid down
+from pieces drawn beforehand (looks.py, looks.bin).
 
 It draws straight on the framebuffer (fbtft, RGB565) and writes only the rows that changed: the panel's SPI link manages
 about 13 whole frames a second. Needs nothing beyond Python and python3-libgpiod. The text console must be kept off the
@@ -30,7 +36,7 @@ panel (`fbcon=map:9` in cmdline.txt), or its cursor draws over the screen.
 
     heymorgan device lights "python3 /home/jpmoo/heymorgan/pi/screen.py"
     python3 pi/screen.py --demo            # every face in turn, without Morgan
-    python3 pi/screen.py --show weather    # one screen, without Morgan
+    python3 pi/screen.py --show weather    # one screen, without Morgan; --style nixie, --color paper: so
     python3 pi/screen.py --buttons         # say which pin each press is on
 """
 
@@ -47,6 +53,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zlib
 
 W, H = 320, 240
 
@@ -57,51 +64,86 @@ def rgb565(r: int, g: int, b: int) -> bytes:
 
 BLACK = rgb565(0, 0, 0)
 
-# The phosphors a terminal came in, in the order button 4 goes through them on the status screen.
-COLORS = {"amber": (0xFF, 0xB0, 0x00), "pink": (0xFF, 0x6E, 0xC7), "green": (0x33, 0xFF, 0x33),
-          "white": (0xF0, 0xF0, 0xF0), "blue": (0x40, 0xA0, 0xFF)}
-ORDER = list(COLORS)
+# What she can be drawn in (Talaris's Morgan Appliance Mode has the same): a light on black, or ink on paper.
+COLORS = {"green": (0x33, 0xFF, 0x33), "amber": (0xFF, 0xB0, 0x00), "orange": (0xFF, 0x7A, 0x1A), "red": (0xFF, 0x4B, 0x3E),
+          "pink": (0xFF, 0x6E, 0xC7), "purple": (0xB9, 0x8C, 0xFF), "blue": (0x40, 0xA0, 0xFF), "cyan": (0x4D, 0xF0, 0xE0),
+          "white": (0xF0, 0xF0, 0xF0), "paper": (0x2B, 0x26, 0x20)}
+GROUNDS = {"paper": (0xEC, 0xE5, 0xD6)}
+# And how: blocks with a terminal's scanlines; round lamps; a CRT; a Nixie's wire; drawn smoothly.
+STYLES = {"pixels": "Pixels", "dots": "Dots", "crt": "CRT", "nixie": "Nixie", "smooth": "Smooth"}
+CURVED = ("nixie", "smooth")
+GLOW = 150  # in a Nixie's pieces, as bright as the light about the wire gets (looks.py)
 
 
-def shades(name: str, dim: bool) -> tuple[bytes, bytes]:
-    """A color lit, and its scanline a little darker; dimmed (muted, offline), both darker still."""
-    r, g, b = COLORS.get(name, COLORS["green"])
-    k = 0.42 if dim else 1.0
-    return (rgb565(int(r * k), int(g * k), int(b * k)), rgb565(int(r * k * 0.72), int(g * k * 0.72), int(b * k * 0.72)))
+def mixed(a: tuple, b: tuple, by: float) -> tuple:
+    return tuple(x + (y - x) * by for x, y in zip(a, b))
 
 
-CHOSEN = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "heymorgan", "screen-color")
+_ramps: dict[tuple, tuple[bytes, bytes]] = {}
 
 
-def chosen_color() -> str:
-    """The color last chosen with button 4; else screen.env's COLOR; else green."""
+def ramp(style: str, color: str, dim: bool) -> tuple[bytes, bytes]:
+    """How bright (0 to 255) to the panel's color, as two tables: its low byte and its high. Dimmed, all of it less."""
+    key = (style, color, dim)
+    if key not in _ramps:
+        ink, ground, k = COLORS[color], GROUNDS.get(color, (0, 0, 0)), 0.42 if dim else 1.0
+        light = color not in GROUNDS
+        wire = mixed(ink, (255, 255, 255), 0.5) if style == "nixie" and light else ink
+        out = []
+        for v in range(256):
+            if style != "nixie":
+                c = mixed(ground, ink, v / 255 * k)
+            else:
+                # The glow fainter on paper: dark on light shows more of it.
+                about = mixed(ground, ink, min(v, GLOW) / GLOW * (0.8 if light else 0.45) * k)
+                c = mixed(about, mixed(ground, wire, k), max(0, v - GLOW) / (255 - GLOW))
+            out.append(rgb565(*(int(x) for x in c)))
+        _ramps[key] = (bytes(x[0] for x in out), bytes(x[1] for x in out))
+    return _ramps[key]
+
+
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "heymorgan")
+
+
+def kept(what: str) -> str:
+    """What was last chosen here ("color", "style"), or learned ("touch"); "" for nothing yet."""
     try:
-        c = open(CHOSEN, encoding="utf-8").read().strip()
-        if c in COLORS:
-            return c
+        return open(os.path.join(STATE, f"screen-{what}"), encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def keep(what: str, value: str) -> None:
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(os.path.join(STATE, f"screen-{what}"), "w", encoding="utf-8") as f:
+            f.write(value + "\n")
     except OSError:
         pass
-    c = settings().get("COLOR", "").lower()
-    return c if c in COLORS else "green"
 
 
-def keep_color(name: str) -> None:
-    try:
-        os.makedirs(os.path.dirname(CHOSEN), exist_ok=True)
-        with open(CHOSEN, "w", encoding="utf-8") as f:
-            f.write(name + "\n")
-    except OSError:
-        pass
+def chosen(what: str, among, first: str) -> str:
+    """The color or style chosen on the status's second page; else screen.env's COLOR or STYLE; else `first`."""
+    return next((c for c in (kept(what), settings().get(what.upper(), "").lower()) if c in among), first)
+
 
 # ---------------------------------------------------------------- a picture, in blocks
 
 
 class Picture:
-    """Lit blocks on a grid: `cell` pixels each (10 for the face, 2 for text), with a dark gap of `gap` pixels."""
+    """Lit blocks on a grid, `cell` pixels each (10 for the face, 2 for text); and, in a curved style, pieces of looks.bin
+    in place of what there is a piece for (`marks`: its name, where, and whether it is cut out of what is under it)."""
+    style = "pixels"  # all of them, as chosen (Screens.wear)
 
     def __init__(self, cell: int, gap: int, dim: bool = False) -> None:
         self.cell, self.gap, self.dim = cell, gap, dim
         self.color = "green"
+        self.marks: list[tuple[str, int, int, bool]] = []
+        self.plates: list[tuple[int, int, int, int, str]] = []  # patches of other colors: x, y, w, h in pixels, and which
+        self.style = Picture.style  # as it was when begun, though a touch change it meanwhile
+        self.curved = self.style in CURVED
+        # Her face lowered by what a curved style leaves empty beneath her smile, so that it is in the middle.
+        self.low = {"nixie": 15, "smooth": 11}.get(self.style, 0)
         self.cols, self.rows = W // cell, H // cell
         self.on: set[tuple[int, int]] = set()
 
@@ -118,9 +160,27 @@ class Picture:
         for x in range(x0, x1 + 1):
             self.dot(x, y)
 
-    def text(self, x: int, y: int, s: str, scale: int = 1) -> int:
-        """Words in the 5x7 font at (x, y), each dot `scale` blocks; answers where they end."""
+    def key(self) -> tuple:
+        """What it is a picture of: the same, and there is nothing to draw."""
+        return (self.style, self.color, self.dim, self.cell, self.on, self.marks, self.plates)
+
+    def mark(self, name: str, x: int, y: int, cut: bool = False) -> bool:
+        """A piece at (x, y), in pixels. False where there is none, or the style has no need of it: blocks, then."""
+        if not self.curved or name not in pieces(self.style):
+            return False
+        self.marks.append((name, x, y, cut))
+        return True
+
+    def text(self, x: int, y: int, s: str, scale: int = 1, cut: bool = False) -> int:
+        """Words in the 5x7 font at (x, y), each dot `scale` blocks; answers where they end. `cut`: out of a lit box."""
         for ch in s:
+            if ch == " " or self.mark(f"{self.cell * scale}{ch}", x * self.cell, y * self.cell, cut):
+                x += 6 * scale
+                continue
+            if cut:
+                self.on -= {(x + i, y + j) for i, bits in enumerate(FONT.get(ch, FONT["?"])) for j in range(7) if bits >> j & 1}
+                x += 6 * scale
+                continue
             cols = FONT.get(ch, FONT["?"])
             for i, bits in enumerate(cols):
                 for j in range(7):
@@ -132,7 +192,13 @@ class Picture:
     def centered(self, y: int, s: str, scale: int = 1) -> None:
         self.text((self.cols - (6 * len(s) - 1) * scale) // 2, y, s, scale)
 
-    def sprite(self, x: int, y: int, art: list[str], scale: int = 1) -> None:
+    def icon(self, x: int, y: int, name: str, scale: int) -> None:
+        """The sky, 12 by 9."""
+        self.sprite(x, y, ICONS[name], scale, f"{name}{self.cell * scale}")
+
+    def sprite(self, x: int, y: int, art: list[str], scale: int = 1, name: str = "") -> None:
+        if name and self.mark(name, x * self.cell, y * self.cell):
+            return
         for j, line in enumerate(art):
             for i, c in enumerate(line):
                 if c != " ":
@@ -154,6 +220,80 @@ _FONT = """\
  z4464544C44 {0008364100 |00007F0000 }0041360800 ~1008081008 °0609090600"""
 FONT = {tok[0]: [int(tok[1 + 2 * i:3 + 2 * i], 16) for i in range(5)] for tok in _FONT.replace("\\\\", "\\").split()}
 FONT[" "] = [0, 0, 0, 0, 0]
+
+# ---------------------------------------------------------------- the styles
+
+_pieces: dict[str, dict[str, tuple[int, int, int, list[bytes]]]] = {}
+
+
+def pieces(style: str) -> dict[str, tuple[int, int, int, list[bytes]]]:
+    """A curved style's pieces (looks.py): each where its corner lies from the place it is put, how wide, and its rows."""
+    if not _pieces:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "looks.bin"), "rb") as f:
+            index, _, pixels = zlib.decompress(f.read()).partition(b"\n")
+        for name, every in json.loads(index).items():
+            _pieces[name] = {k: (x, y, w, [pixels[at + j * w:at + (j + 1) * w] for j in range(h)]) for k, (x, y, w, h, at) in every.items()}
+    return _pieces[style]
+
+
+_stamps: dict[tuple[str, int], list[bytes]] = {}
+
+
+def stamp(style: str, c: int) -> list[bytes]:
+    """One block of `c` pixels, in a style: its rows."""
+    key = (style, c)
+    if key not in _stamps:
+        def lit(x: int, y: int) -> int:
+            if style == "dots":
+                # Round, its edge softened; too small to be, a bright corner and the rest of it dimmer.
+                return [[255, 200], [200, 110]][y][x] if c < 4 else round(255 * max(0.0, min(1.0, c * 0.46 + 0.5 - math.hypot(x + 0.5 - c / 2, y + 0.5 - c / 2))))
+            if style == "crt":
+                return 255 if (y < c - 1 if c < 4 else y % 4 < 3) else 100 if c < 4 else 0
+            if style in CURVED:
+                return 255
+            # A terminal's: a dark gap right and below, where there is room for one, and every other line a little dimmer.
+            return 0 if c >= 8 and (x == c - 1 or y == c - 1) else 184 if y % 2 else 255
+        _stamps[key] = [bytes(lit(x, y) for x in range(c)) for y in range(c)]
+    return _stamps[key]
+
+
+_CUT = bytes(255 - v for v in range(256))
+
+
+def drawn(p: Picture) -> bytearray:
+    """A picture as how bright each pixel is, a byte each, row by row."""
+    f, c = bytearray(W * H), p.cell
+    if p.style == "crt":
+        # A CRT's light spills over about each block, more of it nearer.
+        for by, v in ((0.45, 26), (0.2, 41)) if c >= 4 else ((0.5, 30),):
+            r = max(1, round(c * by))
+            row = bytes([v]) * (c + 2 * r)
+            for x, y in p.on:
+                left, right = max(0, x * c - r), min(W, x * c + c + r)
+                for j in range(max(0, y * c - r), min(H, y * c + c + r)):
+                    f[j * W + left:j * W + right] = row[:right - left]
+    rows = stamp(p.style, c)
+    for x, y in p.on:
+        at = y * c * W + x * c
+        for row in rows:
+            f[at:at + c] = row
+            at += W
+    for name, x, y, cut in p.marks:
+        dx, dy, w, rows = pieces(p.style)[name]
+        x, y = x + dx, y + dy
+        left, right = max(0, x), min(W, x + w)
+        if left >= right:
+            continue
+        none = bytes(right - left)
+        for j, row in enumerate(rows, y):
+            if not 0 <= j < H:
+                continue
+            row, at = row[left - x:right - x], j * W
+            under = f[at + left:at + right]
+            # What two pieces share (one's glow over the other) is the brighter of them.
+            f[at + left:at + right] = bytes(map(min, under, row.translate(_CUT))) if cut else row if under == none else bytes(map(max, under, row))
+    return f
+
 
 # ---------------------------------------------------------------- her face (10-pixel blocks: 32 by 24)
 
@@ -263,7 +403,7 @@ def antenna(p: Picture, wave: int) -> None:
 
 def meter(p: Picture, level: float) -> None:
     n = round(max(0.0, min(1.0, level)) * 10)
-    if n:
+    if n and not p.mark(f"meter{n}", 0, 0):
         p.row(16 - n, 15 + n, 21)
 
 
@@ -293,9 +433,9 @@ def emoticon(p: Picture, eyes: str | None, mouth: str | None, x: int = 9, y: int
                 if bits >> r & 1:
                     # Typed (column c, row r) turned clockwise: across 6 - r, down c.
                     p.box(x + (6 - r + aside) * 2, y + (down + c) * 2, 2, 2)
-    if eyes:
+    if eyes and not p.mark(f"{eyes}{dx}", 0, p.low):
         put(EMO[eyes], 0, dx)
-    if not mouth:
+    if not mouth or p.mark(mouth, 0, p.low):
         return
     cols = EMO[mouth]
     first = next((c for c, bits in enumerate(cols) if bits), 0)
@@ -306,6 +446,8 @@ def emoticon(p: Picture, eyes: str | None, mouth: str | None, x: int = 9, y: int
 
 def sleeping_eyes(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """Shut, peacefully: each eye a little arc, its ends up, where open eyes stand (blocks, not dots: finer)."""
+    if p.mark("asleep", 0, p.low):
+        return
     for left in (x + 1, x + 7):
         p.sprite(left, y + 3, ["#   #", "## ##", " ### "])
 
@@ -322,6 +464,10 @@ WAVE_BIG = [" #", "# ", "# ", "# ", "# ", " #"]
 
 def waves(p: Picture, n: int, y: int = FACE_TOP) -> None:
     """Sound coming in, at both sides of her eyes: `n` arcs a side, 1 or 2."""
+    if p.mark("wave0", 0, p.low):
+        if n >= 2:
+            p.mark("wave1", 0, p.low)
+        return
     # Clear of her eyes even as they glance aside or wink.
     p.sprite(5, y + 3, WAVE_SMALL)
     p.sprite(25, y + 3, [r[::-1] for r in WAVE_SMALL])
@@ -338,18 +484,24 @@ def bell(p: Picture, rock: int = 0, low: bool = False) -> None:
     swung to a side as it rings."""
     art = BELL if not rock else [(" " + r)[:5] if rock > 0 else (r + " ")[1:] for r in BELL[:5]] + BELL[5:]
     if p.cell >= 10:
-        p.sprite(p.cols - 6, 0, art)
-    else:
+        if not p.mark(f"bell{rock}big", 290, 3):
+            p.sprite(p.cols - 6, 0, art)
+    elif not p.mark(f"bell{rock}small", W - 21, 2 * (p.rows - 23) if low else 4):
         p.sprite(p.cols - 18, p.rows - 23 if low else 2, art, 3)
 
 
 def snoring(p: Picture, x: int = 9, y: int = FACE_TOP) -> None:
     """A small round mouth, asleep."""
-    p.sprite(x + 5, y + 11, [" ## ", "#  #", "#  #", " ## "])
+    if not p.mark("snore", 0, p.low):
+        p.sprite(x + 5, y + 11, [" ## ", "#  #", "#  #", " ## "])
 
 
 def bubbles(p: Picture, n: int) -> None:
     """Thought bubbles rising to the upper right: the first `n` (0 to 3) of small, middling, large."""
+    if p.curved:
+        for k in range(n):
+            p.mark(f"bubble{k}", 0, 0)
+        return
     if n >= 1:
         p.box(24, 9, 1, 1)
     if n >= 2:
@@ -535,7 +687,8 @@ def settings() -> dict[str, str]:
         TOUCH_LOG=1            each touch said in Morgan's log: where it began and ended, and what it was taken for
         CLOCK_AFTER=40         seconds with nothing done before the clock shows (the time, the day, the weather); 0, never
         FACE=pixel             her face drawn in blocks, as it first was; not set, an old emoticon, ":)" and its kin
-        COLOR=amber            the color it starts in, until one is chosen with button 4 (amber, pink, green, white, blue)
+        COLOR=amber            the color it starts in, until one is chosen on the status's second page (COLORS)
+        STYLE=crt              and the style: pixels, dots, crt, nixie, smooth
     """
     out: dict[str, str] = {}
     try:
@@ -687,7 +840,10 @@ class Screens:
         self.again = False  # a second blink to follow this one
         self.depth = 1  # how deep the smile is, and when it may change
         self.next_smile = time.monotonic() + random.uniform(3, 8)
-        self.color = chosen_color()
+        self.color, self.looks = chosen("color", COLORS, "green"), False  # the status's second page, or its first
+        self.wear(chosen("style", STYLES, "pixels"), self.color)
+        self.marks_touched: list[tuple[int, int]] = []  # the panel being learned: where the marks were felt
+        self.missed = 0
         self.surprised_until = 0.0  # the block face's surprise (FACE=pixel)
         self.touched_at = time.monotonic()  # the last thing done by hand, or by her: after CLOCK_AFTER seconds, the clock
         self.dark = False  # the clock showing, resting: a touch only brings back what was there
@@ -698,6 +854,10 @@ class Screens:
         self.next_quirk = time.monotonic() + random.uniform(15, 35)
         self.waking_since = -10.0  # coming from screen 2: waking up
         self.days = False  # the weather's five days, not now
+
+    def wear(self, style: str, color: str) -> None:
+        self.drawn_in, self.color = style, color
+        Picture.style = style
 
     def by_hand(self, act) -> None:
         """A button or a touch: the screen woken if it was dark, and nothing more; else `act`."""
@@ -713,8 +873,8 @@ class Screens:
     def tap(self) -> None:
         self.choose(self.shown)
 
-    def tap_touch(self) -> None:
-        """A tap on the panel. On the clock, or on her asleep: her face, and she listens at once, as for her wake word.
+    def tap_touch(self, at: dict[int, int]) -> None:
+        """A tap on the panel (`at`, in its own units). On the clock, or on her asleep: her face, and she listens at once, as for her wake word.
         Elsewhere, as the screen's own button pressed again."""
         resting = self.dark
         self.touched_at, self.dark = time.monotonic(), False
@@ -722,13 +882,15 @@ class Screens:
             if self.shown != self.FACE:
                 self.choose(self.FACE)  # awake, with her blink, from asleep
             self.say("press")
+        elif self.shown == self.STATUS and self.looks:
+            self.tap_looks(at)
         else:
             self.tap()
 
     def choose(self, n: int) -> None:
         """A button, or a tap on its screen: that screen, and Morgan asleep on 2 and only on 2. Its own button again (a
         tap): on 1 talk (she listens, or stops), on 2 her face again (awake), on 3 the five days or now again, on 4
-        the next color."""
+        how she looks, or the status again."""
         again = n == self.shown
         if again and n == self.MUTED:
             # Woken: her face, listening again.
@@ -739,11 +901,11 @@ class Screens:
         elif again and n == self.WEATHER:
             self.days = not self.days
         elif again and n == self.STATUS:
-            self.color = ORDER[(ORDER.index(self.color) + 1) % len(ORDER)] if self.color in ORDER else ORDER[0]
-            keep_color(self.color)
+            self.looks, self.marks_touched, self.missed = not self.looks, [], 0
         if n == self.STATUS and not again:
             # Asked afresh as it is opened, not up to half a minute old.
             self.m.ask_now.set()
+            self.looks = False
         if n == self.WEATHER and not again:
             self.days = False
         if self.shown == self.MUTED and n == self.FACE:
@@ -802,7 +964,7 @@ class Screens:
         if self.shown == self.WEATHER:
             return self.weather(now)
         if self.shown == self.STATUS:
-            return self.status(now)
+            return self.look_page() if self.looks else self.status(now)
         if self.shown == self.MUTED or muted:
             return self.asleep_emoticon(now) if self.style != "pixel" else self.asleep(now)
         if self.style != "pixel":
@@ -940,11 +1102,12 @@ class Screens:
 
     def asleep_emoticon(self, now: float) -> Picture:
         p = Picture(10, 1, dim=True)
+        p.low = 0  # asleep she is in the middle already
         sleeping_eyes(p)
         snoring(p)
         for k in range(2):
             phase = (now / 2.4 + k / 2) % 1
-            p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL)
+            p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL, 1, f"z{k}")
         return p
 
     def asleep(self, now: float) -> Picture:
@@ -955,7 +1118,7 @@ class Screens:
         for k in range(2):
             phase = (now / 2.4 + k / 2) % 1
             # Ten rows up, half a cycle apart: five rows between them, so always a row clear.
-            p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL)
+            p.sprite(25 + int(phase * 4), 10 - int(phase * 10), Z_BIG if k == 0 else Z_SMALL, 1, f"z{k}")
         return p
 
     # ---- resting: the clock
@@ -972,7 +1135,7 @@ class Screens:
             line = f"{w['t']}°  {SKY.get(w['code'], '')}"
             width = 24 + 4 + 6 * len(line)
             left = (160 - width) // 2
-            p.sprite(left, 74, ICONS[icon_for(w["code"])], 2)
+            p.icon(left, 74, icon_for(w["code"]), 2)
             p.text(left + 28, 80, line)
             p.centered(100, f"H {w['hi']}°  L {w['lo']}°")
         return p
@@ -994,7 +1157,7 @@ class Screens:
             if "PLACE" in err:
                 p.centered(64, "~/.config/heymorgan/screen.env")
             return p
-        p.sprite(8, 22, ICONS[icon_for(w["code"])], 4)
+        p.icon(8, 22, icon_for(w["code"]), 4)
         deg = f"{w['t']}°"
         p.text(66, 22, deg, 5)
         p.text(66, 62, SKY.get(w["code"], "")[:15])
@@ -1013,7 +1176,7 @@ class Screens:
         y = 15
         for i, d in enumerate(w["days"][:5]):
             p.text(4, y + 6, "Today" if i == 0 else d["day"])
-            p.sprite(36, y + 1, ICONS[icon_for(d["code"])], 2)
+            p.icon(36, y + 1, icon_for(d["code"]), 2)
             p.text(66, y + 6, f"{d['hi']}°/{d['lo']}°")
             p.text(126, y + 6, f"{d['rain']}%")
             y += 21
@@ -1056,6 +1219,81 @@ class Screens:
             p.text(4, y, line[:26])
             y += 10
         return p
+
+    # ---- 4, again: how she looks
+
+    # In the picture's own blocks, 2 pixels each: what to touch for what, and the two marks the panel is learned by.
+    BUTTONS = {**{("style", k): (4 + 52 * (i % 3), 16 + 20 * (i // 3), 48, 17) for i, k in enumerate(STYLES)}, ("back", ""): (108, 36, 48, 17),
+               **{("color", k): (4 + 31 * (i % 5), 60 + 29 * (i // 5), 28, 26) for i, k in enumerate(COLORS)}}
+    MARKS = ((20, 20), (139, 99))
+
+    def look_page(self) -> Picture:
+        p = Picture(2, 0)
+        if not kept("touch"):
+            x, y = self.MARKS[len(self.marks_touched)]
+            p.row(x - 7, x + 7, y)
+            p.box(x, y - 7, 1, 15)
+            p.centered(56, "Touch the mark")
+            return p
+        p.text(4, 3, "LOOK")
+        p.row(0, 159, 12)
+        for (kind, name), (x, y, w, h) in self.BUTTONS.items():
+            on = name == (self.drawn_in if kind == "style" else self.color)
+            if kind == "color":
+                p.plates.append((2 * x + 6, 2 * y + 6, 2 * w - 12, 2 * h - 12, name))
+                if on:
+                    self.frame(p, x, y, w, h)
+                continue
+            words = STYLES.get(name, "Back")
+            p.box(x, y, w, h) if on else self.frame(p, x, y, w, h)
+            p.text(x + (w + 1 - 6 * len(words)) // 2, y + 5, words, 1, on)
+        return p
+
+    @staticmethod
+    def frame(p: Picture, x: int, y: int, w: int, h: int) -> None:
+        p.box(x, y, w, 1)
+        p.box(x, y + h - 1, w, 1)
+        p.box(x, y, 1, h)
+        p.box(x + w - 1, y, 1, h)
+
+    def tap_looks(self, at: dict[int, int]) -> None:
+        """A touch there: a mark, while the panel is being learned; else what was touched. Three in a row on nothing, and
+        it is learned again: it was learned wrong."""
+        raw = (at.get(0, 0), at.get(1, 0))
+        known = kept("touch").split()
+        if not known:
+            self.marks_touched.append(raw)
+            if len(self.marks_touched) == 2:
+                (x0, y0), (x1, y1) = self.marks_touched
+                self.marks_touched = []
+                # Two touches too near each other were not of the two marks.
+                if abs(x1 - x0) > 1200 and abs(y1 - y0) > 1200:
+                    keep("touch", f"{x0} {y0} {x1} {y1}")
+            return
+        x0, y0, x1, y1 = (int(v) for v in known)
+        (mx0, my0), (mx1, my1) = self.MARKS
+        x, y = mx0 + (raw[0] - x0) * (mx1 - mx0) / (x1 - x0), my0 + (raw[1] - y0) * (my1 - my0) / (y1 - y0)
+        # The nearest within a finger's slip of it: the panel is small.
+        found = min(self.BUTTONS, key=lambda k: self.off(self.BUTTONS[k], x, y))
+        if self.off(self.BUTTONS[found], x, y) > 6:
+            self.missed += 1
+            if self.missed >= 3:
+                keep("touch", "")
+                self.missed = 0
+            return
+        self.missed = 0
+        kind, name = found
+        if kind == "back":
+            self.looks = False
+            return
+        self.wear(*((name, self.color) if kind == "style" else (self.drawn_in, name)))
+        keep(kind, name)
+
+    @staticmethod
+    def off(box: tuple[int, int, int, int], x: float, y: float) -> float:
+        """How far outside a box a place is."""
+        bx, by, w, h = box
+        return math.hypot(max(bx - x, 0, x - bx - w), max(by - y, 0, y - by - h))
 
 
 _facts: tuple[float, list[str]] = (0.0, [])
@@ -1102,36 +1340,46 @@ class Panel:
     def __init__(self, path: str) -> None:
         self.fb = open(path, "r+b", buffering=0)
         self.stride = W * 2
-        self.shown: dict[int, bytes] = {}
-        self.fb.seek(0)
-        self.fb.write(BLACK * (W * H))
+        self.clear()
 
     def show(self, p: Picture) -> None:
-        lit, scan = shades(p.color, p.dim)
-        c, gap = p.cell, p.gap
-        span = c - gap
-        dark = BLACK * W
-        for y in range(p.rows):
-            cells = [(x, y) in p.on for x in range(p.cols)]
-            key = bytes(cells) + bytes([c, p.dim, ORDER.index(p.color) if p.color in ORDER else 0])
-            if self.shown.get(y) == key:
+        key = p.key()
+        if key == self.key:
+            return
+        self.key = key
+        f = pixels(p)
+        # Only the rows that changed, those next to each other in one go.
+        y = 0
+        while y < H:
+            at = y * self.stride
+            if f[at:at + self.stride] == self.shown[at:at + self.stride]:
+                y += 1
                 continue
-            self.shown[y] = key
-            # A block lit, and a dark gap right and below, as a terminal's pixels were; every other line of it a
-            # little dimmer, as its scanlines were.
-            bright = b"".join((lit * span if on else BLACK * span) + BLACK * gap for on in cells)
-            dimmer = b"".join((scan * span if on else BLACK * span) + BLACK * gap for on in cells)
-            lines = [(bright if (y * c + i) % 2 == 0 else dimmer) if i < span else dark for i in range(c)]
-            self.fb.seek(y * c * self.stride)
-            self.fb.write(b"".join(lines))
-        # A change of block size: what was drawn at the other size is stale everywhere.
-        for y in [k for k in self.shown if k >= p.rows]:
-            del self.shown[y]
+            end = y + 1
+            while end < H and f[end * self.stride:(end + 1) * self.stride] != self.shown[end * self.stride:(end + 1) * self.stride]:
+                end += 1
+            self.fb.seek(at)
+            self.fb.write(f[at:end * self.stride])
+            y = end
+        self.shown = f
 
     def clear(self) -> None:
         self.fb.seek(0)
         self.fb.write(BLACK * (W * H))
-        self.shown = {}
+        self.shown, self.key = bytearray(W * H * 2), None
+
+
+def pixels(p: Picture) -> bytearray:
+    """A picture in its color, as the panel takes it (RGB565, low byte first)."""
+    f, (low, high) = drawn(p), ramp(p.style, p.color, p.dim)
+    out = bytearray(W * H * 2)
+    out[0::2], out[1::2] = f.translate(low), f.translate(high)
+    for x, y, w, h, color in p.plates:
+        ink, ground = COLORS[color], GROUNDS.get(color)
+        for px, py, pw, ph, c in [(x, y, w, h, ground or ink)] + ([(x + w // 2 - 6, y + h // 2 - 6, 12, 12, ink)] if ground else []):
+            for j in range(py, py + ph):
+                out[(j * W + px) * 2:(j * W + px + pw) * 2] = rgb565(*c) * pw
+    return out
 
 
 # ---------------------------------------------------------------- the buttons
@@ -1217,7 +1465,7 @@ def touches(screens: "Screens") -> None:
                     screens.by_hand(lambda: screens.swipe(step))
                 elif abs(moved[0]) < TAP_MAX and abs(moved[1]) < TAP_MAX and TAP_LEAST <= took < 0.8:
                     what = "tap"
-                    screens.tap_touch()
+                    screens.tap_touch(last)
                 if settings().get("TOUCH_LOG"):
                     print(f"screen: touch {first} -> {last}, moved {moved}, {took:.2f} s: {what}", file=sys.stderr, flush=True)
 
@@ -1227,8 +1475,10 @@ def main() -> None:
     a.add_argument("--fb", default="/dev/fb0")
     a.add_argument("--socket", default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "heymorgan.sock"))
     a.add_argument("--pins", default=settings().get("PINS") or "16,20,21,26", help="the GPIO of buttons 1 to 4, in order")
-    a.add_argument("--show", choices=["face", "muted", "weather", "status"], help="one screen, without Morgan's states")
+    a.add_argument("--show", choices=["face", "muted", "weather", "status", "look"], help="one screen, without Morgan's states")
     a.add_argument("--state", help="her face in this state")
+    a.add_argument("--style", choices=list(STYLES))
+    a.add_argument("--color", choices=list(COLORS))
     a.add_argument("--demo", action="store_true", help="every face in turn")
     a.add_argument("--buttons", action="store_true", help="say which pin each press is on, and nothing else")
     args = a.parse_args()
@@ -1249,6 +1499,7 @@ def main() -> None:
 
     w = Weather(m)
     screens = Screens(m, w, say)
+    screens.wear(args.style or screens.drawn_in, args.color or screens.color)
     panel = Panel(args.fb)
     alone = bool(args.show or args.state or args.demo)
     threading.Thread(target=keep_status, args=(m, args.socket), daemon=True).start()
@@ -1256,7 +1507,8 @@ def main() -> None:
     # The weather once her settings are known (its place is her `home`).
     threading.Thread(target=lambda: (time.sleep(3), w.keep()), daemon=True).start()
     if args.show:
-        screens.shown = {"face": 1, "muted": 2, "weather": 3, "status": 4}[args.show]
+        screens.shown = {"face": 1, "muted": 2, "weather": 3, "status": 4, "look": 4}[args.show]
+        screens.looks = args.show == "look"
         screens.say = lambda _w: None
     if args.state:
         m.set_state(args.state)
