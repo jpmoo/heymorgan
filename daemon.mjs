@@ -349,6 +349,10 @@ const morganPrompt = () => [
   cfg.style,
   "About the user's own life, say only what is in your memory, in this conversation, or in what a tool returned: never",
   "fill in a person, a hobby, a place or any other detail of their life that you have not been given.",
+  "What you do remember is there to color how you talk, as it does a friend's: what they like to be called, the humor they",
+  "enjoy, how they like things put, their people and animals by name, what they care about. You never have to: let it in only",
+  "when it comes naturally, is to the point, or is friendly, as in small talk, a greeting, a suggestion or a joke. Most answers",
+  "need none of it; one such thing at a time, not the same one again and again, and never recited or said to be remembered.",
   "Never say that you would need to check, look up or recall something, and never ask whether you should: when the",
   "answer may be in your memory, a kept document, an earlier conversation or one of the user's services, look there in",
   "the same turn, without comment, and answer from what you find.",
@@ -3339,7 +3343,7 @@ async function seenBy({ device, type, ears = false, says = [], ...event }) {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(hello ? 8000 : 90_000),
     body: JSON.stringify({ model: visionModel(), stream: false, think: false, keep_alive: cfg.ollama.keepAlive, format: REMARK, options: { num_predict: 300 },
       messages: [{ role: "system", content: remarkInstructions(cfg.name, cfg.userName) },
-        { role: "user", content: `${happened}\nIt is ${new Date().toLocaleString("en-US", { weekday: "long", hour: "numeric", minute: "2-digit" })}. In view: ${names.join(", ")}.`, images: [event.before, event.still].filter(Boolean) }] }),
+        { role: "user", content: `${happened}\nIt is ${new Date().toLocaleString("en-US", { weekday: "long", hour: "numeric", minute: "2-digit" })}. In view: ${names.join(", ")}.${alone ? `\n\nWhat you know of them, for naming what you see (an animal, a thing of theirs), never to be recited:\n${memoryText().slice(0, 12_000)}` : ""}`, images: [event.before, event.still].filter(Boolean) }] }),
   });
   const got = await ask.then(async (response) => {
     if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
@@ -3465,10 +3469,11 @@ async function chatNow(device, picture) {
       messages: [{ role: "system", content: chatInstructions(cfg.name, cfg.userName, question, seen.length > 0) }, { role: "user", content: `It is ${new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}.${sky ? `\n\nThe weather where they are, just read:\n${sky}` : ""}\n\nWhat you know of them:\n${memoryText().slice(0, 24_000)}\n\nSaid by you before, never again in any words:\n${before.map((line) => `- ${line}`).join("\n") || "(nothing)"}`, ...(seen.length ? { images: seen } : {}) }] }),
   });
   if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
-  const line = String(JSON.parse((await response.json()).message.content).say ?? "").replace(/\s+/g, " ").trim();
+  const got = JSON.parse((await response.json()).message.content);
+  const line = String(got.say ?? "").replace(/\s+/g, " ").trim();
   if (!line || line.length > 240 || !quietHere() || !userAlone(device)) return {};
   writeSealed(CHATTED, JSON.stringify([...before, line].slice(-60)));
-  const asks = line.endsWith("?");
+  const asks = line.endsWith("?") || got.waits === true;
   // Not taken up, she waits twice as long before the next: never a pest.
   chatWaits = asks ? turnsHad || 0.5 : 0;
   chatGap = asks ? Math.min(chatGap * 2, 8 * 3600_000) : CHAT_APART;

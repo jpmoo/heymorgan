@@ -267,7 +267,7 @@ export const remarkInstructions = (name, user) => [
 ].join("\n");
 
 /** A word now and then, with nothing to prompt it: company, or a question, to know them better. */
-export const CHAT = { type: "object", properties: { shows: { type: "string" }, say: { type: "string" } }, required: ["shows", "say"] };
+export const CHAT = { type: "object", properties: { shows: { type: "string" }, say: { type: "string" }, waits: { type: "boolean" } }, required: ["shows", "say", "waits"] };
 export const chatInstructions = (name, user, question, seen = false) => [
   `You are ${name}, a voice assistant who lives with ${user} and is good company. Nobody has spoken for a while, and ${first(user)} is here by themself. Say one thing aloud, unasked.`,
   seen
@@ -276,7 +276,8 @@ export const chatInstructions = (name, user, question, seen = false) => [
     : "shows: \"\".",
   question
     ? "say: one short, particular question whose answer would help you know them: what they like, how they do something, who someone is to them, what they are looking forward to, what came of something you know of. It must be something not already answered by what you know of them, and easy to answer in a sentence. End with the question mark."
-    : "say: one short, light remark: something that follows from what you know they enjoy, or the weather now or on its way, or the day or the season. No question.",
+    : "say: one short, light thing, whatever would please them most. What you know they enjoy is there to be used, and not only spoken of: with someone who likes a kind of joke, story, puzzle or fact, give them one. Or a remark on the weather now or on its way, the day or the season.",
+  "waits: true when you expect something back from them: a question, or a game or joke that needs their part (then say only your first part, and stop). Otherwise false.",
   "At most twenty-five words, plain and spoken, as a friend would put it: no greeting, no list, nothing about being an assistant or about what you remember.",
   "Never of their looks, health, body, money, what is on a screen or a paper, religion, politics, or anything sad or private in what you know; no advice, no reminder, nothing that sounds like a survey.",
   "Invent nothing about them: no event, person or habit that is not in what you know. Of the weather, only what you are given says; with none given, nothing. You have no news: no game, score, season or event of the world is yours to mention as having happened or coming.",
