@@ -64,7 +64,20 @@ export function sayable(text, now = new Date()) {
     // eighties", "twenty tens", and "the '90s" "the nineties". Not "60s" alone, which may be seconds.
     .replace(/(?<![\w.,$£€])(1[1-9]|20)(\d)0['’]?s\b/g, (whole, century, ten) => (century + ten === "200" ? "two thousands"
       : `${CENTURIES[century]} ${ten === "0" ? "hundreds" : TENS[ten]}`))
-    .replace(/(?<!\w)['’‘]([1-9])0s\b/g, (whole, ten) => TENS[ten]);
+    .replace(/(?<!\w)['’‘]([1-9])0s\b/g, (whole, ten) => TENS[ten])
+    // A year: "1850" was read out as "one thousand eight hundred fifty". Not one with something counted after it ("1850
+    // people"), unless "in" or the like comes before; nor part of a longer number, a price, a size or a phone number.
+    .replace(/(?<![\w.,:/$£€#+]|\d[-–—]|\d by )(1[1-9]|20)(\d)(\d)(?![\w%°/]|[-–—.,:]\d| by \d)/g, (whole, century, ten, one, at, all) =>
+      (COUNTED.test(all.slice(at + 4)) && !/\b(in|since|until|till|by|around|circa|during|before|after|early|late|mid)[\s-]+$/i.test(all.slice(0, at)) ? whole : year(century, ten, one)));
+}
+const COUNTED = /^[\s-]*(people|men|women|soldiers|troops|votes|calories|k?cal|steps|miles|feet|foot|ft|inch(es)?|yards|meters|metres|k?m|[mk]?g|pounds|lbs?|tons|watts|k?W|volts|[KMGT]B|megabytes|gigabytes|dollars|euros|cents|points|words|pages|hours|minutes|seconds|ms|days|years|times|rpm|[KMG]?Hz|square|cubic|acres|degrees|percent|million|billion|liters|ml)\b/;
+const SMALL = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+  "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENTHS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+function year(century, ten, one) {
+  const rest = Number(ten + one);
+  if (century === "20" && rest < 10) return `two thousand${rest ? ` ${SMALL[rest]}` : ""}`;
+  return `${CENTURIES[century]} ${!rest ? "hundred" : rest < 10 ? `oh ${SMALL[rest]}` : rest < 20 ? SMALL[rest] : `${TENTHS[ten]}${one === "0" ? "" : `-${SMALL[one]}`}`}`;
 }
 const CENTURIES = { 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen", 19: "nineteen", 20: "twenty" };
 const TENS = ["", "tens", "twenties", "thirties", "forties", "fifties", "sixties", "seventies", "eighties", "nineties"];

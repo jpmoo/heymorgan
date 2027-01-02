@@ -7,7 +7,7 @@ import { sayable } from "../speech.mjs";
 const now = new Date("2026-12-06T12:00:00");
 const cases = [
   ["The task is due 2026-12-06, which is today.", "The task is due December 6th, which is today."],
-  ["Due 2027-01-01.", "Due January 1st, 2027."],
+  ["Due 2027-01-01.", "Due January 1st, twenty twenty-seven."],
   ["On 2026-03-22 and 2026-11-13.", "On March 22nd and November 13th."],
   ["2026-12-06 09:00 then", "December 6th at 9 AM then"],
   ["2026-12-06T17:45 sharp", "December 6th at 5:45 PM sharp"],
@@ -22,7 +22,14 @@ const cases = [
   // Centuries and decades.
   ["In the 1800s, and the mid-1900s.", "In the eighteen hundreds, and the mid-nineteen hundreds."],
   ["The 1980s, the 2010's, the ’90s and the 2000s.", "The nineteen eighties, the twenty tens, the nineties and the two thousands."],
-  ["In 1850, for 60s, $1800s, 1000s of them.", "In 1850, for 60s, $1800s, 1000s of them."],
+  ["For 60s, $1800s, 1000s of them.", "For 60s, $1800s, 1000s of them."],
+  // Years.
+  ["In 1850, 1905 and 1900; by 2026.", "In eighteen fifty, nineteen oh five and nineteen hundred; by twenty twenty-six."],
+  ["From 1861-1865 (the 2000 census, 2009).", "From eighteen sixty-one to eighteen sixty-five (the two thousand census, two thousand nine)."],
+  ["On July 4, 1776, in mid-1812.", "On July 4, seventeen seventy-six, in mid-eighteen twelve."],
+  ["In 1850 people left; 1850 people left.", "In eighteen fifty people left; 1850 people left."],
+  ["$1850, 1,850, 1850.5, 1850%, #1850, 1850 miles, 1999 kcal.", "$1850, 1,850, 1850.5, 1850%, #1850, 1850 miles, 1999 kcal."],
+  ["Call 800-555-1234 or 555-1999.", "Call 800-555-1234 or 555-1999."],
   ["Up 3.5-4.2 percent.", "Up 3.5 to 4.2 percent."],
 ];
 for (const [given, said] of cases) assert.equal(sayable(given, now), said);
