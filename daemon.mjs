@@ -1594,13 +1594,20 @@ function emit(event) {
   for (const socket of watchers) socket.write(line);
 }
 
+let hers = false; // she began this (something said unasked), and what follows of it: told with the state, for a quieter sign of it
+let hersOver = null;
+/** Called by name, or by the key: from here on it is the user's conversation, whoever began it. */
+function woken() { hers = false; emit({ type: "wake" }); }
 function setState(next) {
   state = next;
+  clearTimeout(hersOver);
+  // Idle a moment between her words and the listening after them, it goes on.
+  if (next === "idle" && hers) { hersOver = setTimeout(() => { hers = false; }, 1500); hersOver.unref(); }
   // A typed turn is followed where it was typed, not in the voice popup.
   // Listening is never typed: "quiet" is left over from the last turn until
   // the next one begins, and after a typed turn the popup stayed shut on
   // "Hey Morgan" until the answer came.
-  emit({ type: "state", state, typed: quiet && next !== "listening" && next !== "transcribing" });
+  emit({ type: "state", state, typed: quiet && next !== "listening" && next !== "transcribing", ...(hers ? { unasked: true } : {}) });
   bindEscape(next !== "idle");
   showLights();
 }
@@ -1846,7 +1853,7 @@ const NOTICE = {
       + "For example, what they said of the day does not fit what is on the calendar; a poor night before a full day, or before an empty one; a good run; a change over the week; a reading well off their usual; a low mood with an evening free. These are only examples: look for what is really there.\n"
       + "think: in under thirty words, what stands out, or why nothing does.\n"
       + "worth: false when everything is about usual, when it would only read their numbers back to them, or when it is what was said lately in other words, even if a number has changed. An ordinary day is false.\n"
-      + "say: with true, one or two short spoken sentences to the user, warm, plain and specific, in American English, as \"you\". Use at most two figures, rounded, and only ones given. Use everyday words that mean just what they say: no figures of speech, no wit at their expense. Say what you notice, and never what they should or might want to do; an offer of your own help, or a question, may follow only if it is natural, and often does not. A calendar with nothing on it is a free day as far as you know, not an empty one. "
+      + "say: with true, one or two short spoken sentences to the user, warm, plain and specific, in American English, as \"you\". Use at most two figures, rounded, and only ones given. Use everyday words that mean just what they say: no figures of speech, no wit at their expense. Say what you notice; a light, friendly suggestion, an offer of your own help, or a question may follow only if it is natural, and often does not. A calendar with nothing on it is a free day as far as you know, not an empty one. "
       + "Never a diagnosis, a warning about their health, medical advice, a lecture, or a guess at why. Never say a thing causes another. Do not greet them or give their name, and do not mention facts, data, or a tracker. \"\" with false.\n"
       + "name: with true, the same in two to five words, as a heading: \"Short night, full day\". \"\" with false.",
     schema: { type: "object", properties: { think: { type: "string" }, worth: { type: "boolean" }, say: { type: "string" }, name: { type: "string" } }, required: ["think", "worth", "say", "name"] },
@@ -1855,7 +1862,7 @@ const NOTICE = {
     again: {
       system: "You read over one remark that an assistant is about to say aloud to its user, beside the facts it was made from, and give it back right. Change nothing that is right already.\n"
         + "say: the remark, in which every phrase is plain, ordinary spoken English that makes sense as it stands; an expression that is garbled, clever or a figure of speech is put simply, or left out. Everything in it is borne out by the facts. "
-        + "It notices, kindly, and does not tell them what to do, or suggest what they might want to do: leave that out. An offer of the assistant's own help, or a short question, may stay. One or two sentences, no new figures. \"\" if nothing worth saying is left.\n"
+        + "It notices, kindly. A light suggestion, an offer of the assistant's own help, or a short question may stay; anything bossy, or medical, is left out. One or two sentences, no new figures. \"\" if nothing worth saying is left.\n"
         + "name: the heading, two to five plain words that fit it.",
       schema: { type: "object", properties: { say: { type: "string" }, name: { type: "string" } }, required: ["say", "name"] },
       said: (r, got, flat) => `The facts:\n${r.facts.slice(0, 30).map((f) => `- ${flat(f, 300)}`).join("\n")}\n\nThe remark: ${got.say}\nIts heading: ${got.name}`,
@@ -5517,7 +5524,7 @@ function onFrame(frame) {
       checkingWake = true;
       recognised(Buffer.concat(recent)).then((ok) => {
         if (!ok || !busy()) return;
-        emit({ type: "wake" });
+        woken();
         startActive(cfg.noSpeechSeconds);
       }).finally(() => { checkingWake = false; });
       return;
@@ -5531,7 +5538,7 @@ function onFrame(frame) {
       // Heard after the utterance had already been let go: nothing came with it.
       if (wakeSure && !utterance && loudRun === 0 && !checkingWake) {
         checkingWake = true;
-        chosen(Buffer.concat(recent)).then((go) => { if (go) { emit({ type: "wake" }); acknowledge(); } }).finally(() => { checkingWake = false; });
+        chosen(Buffer.concat(recent)).then((go) => { if (go) { woken(); acknowledge(); } }).finally(() => { checkingWake = false; });
         return;
       }
     }
@@ -5607,7 +5614,7 @@ async function checkInterrupt(pcm) {
     const text = await transcribe(pcm);
     const rest = phraseMatch(text, interruptWord()) ?? (cfg.wakeWord ? phraseMatch(text, cfg.wakeWord) : null);
     if (rest === null || !busy()) return;
-    emit({ type: "wake" });
+    woken();
     const spoken = spokenTurn;
     interrupt();
     // The word alone, or with "stop", ends the answer and waits; anything
@@ -5698,12 +5705,12 @@ async function checkWake(pcm, spotted = false) {
     // A bare wake word is too short to tell a voice by; what is said next is checked.
     if (command && !(await recognised(pcm))) {
       if (!watcher || !inRoom.size || !(await chosen(pcm))) return;
-      emit({ type: "wake" });
+      woken();
       return heardGuest(command);
     }
     // Another device in the room may have heard it too: the one that heard it best answers.
     if (!(await chosen(pcm))) return;
-    emit({ type: "wake" });
+    woken();
     // Asleep: no greeting, and whatever follows only checked for "wake up" (heard).
     if (command) heard(command);
     else if (asleep) startActive(cfg.noSpeechSeconds);
@@ -5881,7 +5888,7 @@ function handle(line, socket) {
     case "toggle":
       // While listening: send what has been said so far, or give up if nothing has.
       // While it does not listen, this is one turn by hand: the microphone opens for it and is shut after (openMic).
-      if (!active) startActive(cfg.noSpeechSeconds);
+      if (!active) { hers = false; startActive(cfg.noSpeechSeconds); }
       else if (utterance) endUtterance();
       else stopActive();
       return reply({ ok: true, state });
@@ -6313,7 +6320,7 @@ const admin = createAdmin({
     return { chat, chatSees, vision, chosen: Boolean(cfg.visionModel), visionSees: vision === chat ? chatSees : visionSees };
   },
   faces: {
-    list: () => seeing.store.known.map(({ file, name, person, t, prints }) => ({ id: file, name, person, t, samples: prints.length })),
+    list: () => seeing.store.known.map(({ file, name, person, me, t, prints }) => ({ id: file, name, person, t, samples: prints.length, me: me === true })),
     forget: (id) => seeing.store.forget(String(id ?? "")),
   },
   hold: {
@@ -7423,6 +7430,7 @@ function sayUnasked({ say, asks }) {
   quiet = false;
   spokenTurn = Boolean(asks);
   sheAsked = Boolean(asks);
+  hers = true;
   setState("thinking");
   speakText(say);
   finishSpeaking();

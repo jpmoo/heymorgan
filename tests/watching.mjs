@@ -117,6 +117,7 @@ try {
   check("and then she listens", await until(() => told.some((e) => e.type === "state" && e.state === "listening"), 9000));
   // Whose voice it is, as the device tells it before what was said.
   const voice = (name, sure = true) => command(`seen ${JSON.stringify({ type: "voice", device: hostname(), ears: true, says: [], name, sure, taught: true })}`);
+  check("told as begun by her, listening too", told.filter((e) => e.type === "state" && e.state !== "idle").every((e) => e.unasked === true) && told.some((e) => e.state === "listening" && e.unasked), JSON.stringify(told.filter((e) => e.type === "state")));
   await voice(null, false);
   await command("say Yes.");
   check("not in the user's voice, not believed", await until(() => /sure of your voice/.test(said().at(-1))), said().at(-1));

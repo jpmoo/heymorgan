@@ -390,7 +390,7 @@ missed while not connected is gone (use `recent` to catch up on the record).
 
 | `type` | Fields | When |
 |---|---|---|
-| `state` | `state`, `typed` | The state changed. `typed` is true while a typed turn is being worked on (so the voice popup can stay shut); it is never true for `listening` or `transcribing`. The first event on a connection also has `name` and no `typed`. |
+| `state` | `state`, `typed` | The state changed. `typed` is true while a typed turn is being worked on (so the voice popup can stay shut); it is never true for `listening` or `transcribing`. `unasked` is there, and true, while it is a conversation she began herself (1.32), until she is called by name or it is over: a quieter sign of it will do. The first event on a connection also has `name` and no `typed`. |
 | `wake` | — | The wake word or the interrupt word was heard. |
 | `level` | `who`: `user` \| `morgan`, `value`: 0–1 | The loudness of the microphone while listening (every other block of audio), or of Morgan's voice while speaking (every 50 ms, timed to the playback). A `morgan` value of 0 marks the end of Morgan's speech. |
 | `voice` | `name` (or `null`), `score` | A voice check, when only known voices are listened to: whose voice it was, and whether it passed (`name` is `null` if not). |
