@@ -119,20 +119,30 @@ export class Seeing {
     const known = face && score >= KNOWN;
     this.room(device).set(id, { name: known ? face.name : "", person: known ? face.person : "", prints, since: this.now() });
     if (known) {
+      // In view already, here or by another device: has not been away.
+      for (const [name, room] of this.rooms) for (const [other, p] of room) if (p.name === face.name && p.person === face.person && !(name === device && other === id)) return { who: face.name, away: 0, score };
       const last = this.gone.get(face.file);
       return { who: face.name, away: last ? Math.round((this.now() - last) / 1000) : null, score };
     }
-    if (face && score > UNLIKE) return { score };
     const before = this.asked.some((kept) => prints.reduce((sum, print) => sum + Math.max(...kept.map((k) => dot(print, k))), 0) / prints.length >= KNOWN);
     if (!mayAsk || before || this.wondering || this.now() - this.askedAt < 60_000) return { score };
     this.asked.push(prints);
     this.askedAt = this.now();
     // Nobody known yet: the one in front is most likely the user.
     const mine = this.user();
-    const maybeUser = mine && !this.store.known.length && this.room(device).size === 1;
-    const line = maybeUser ? `Is that you, ${first(mine)}?` : "Who is that?";
-    this.wondering = { device, prints, stage: maybeUser ? "user" : "who", line, choices: [], base: "", t: this.now() };
+    // Somewhat like one she knows: asked by that name, and what is learned of it makes them surer next time.
+    const guess = face && score > UNLIKE ? face : null;
+    const maybeUser = mine && (guess ? guess.name === mine : !this.store.known.length && this.room(device).size === 1);
+    const line = maybeUser ? `Is that you, ${first(mine)}?` : guess ? `Is that ${first(guess.name)}?` : "Who is that?";
+    this.wondering = { device, prints, stage: maybeUser ? "user" : guess ? "guess" : "who", line, choices: guess && !maybeUser ? [{ name: guess.name, id: guess.person }] : [], base: "", t: this.now() };
     return { ask: line, score };
+  }
+
+  /** Asked, and never said: to be asked again. */
+  unsaid() {
+    if (this.wondering) this.asked = this.asked.filter((prints) => prints !== this.wondering.prints);
+    this.wondering = null;
+    this.askedAt = 0;
   }
 
   left(device, { id }) {
@@ -150,10 +160,17 @@ export class Seeing {
     if (this.wondering?.device === device) this.wondering = null;
   }
 
-  /** What the user said, where it may be the answer to who someone is: the line to say back, or null when it is not an answer. */
-  async answer(device, text) {
+  /**
+   * What was said, where it may be the answer to who someone is: the line to say back, or null when it is not an answer.
+   *   voice: { name, sure, taught }   whose voice it was: `name` null for none that is known, `sure` held to the full
+   *   threshold, `taught` false where no voice has been; or { typed: true }, which is the user's own hand
+   */
+  async answer(device, text, voice = null) {
     const w = this.wondering;
     if (!w || w.device !== device || this.now() - w.t > 120_000) { this.wondering = null; return null; }
+    // Asked for a sentence, to hear whose voice it is: anything said will do.
+    if (w.stage === "voice") return /^(never ?mind|forget it|no|no thanks)[.!]*$/i.test(text.trim()) ? this.drop() : this.claimed(w, w.base, voice);
+    const trusted = Boolean(voice?.typed || voice?.name);
     // A plain yes or no is taken as it is: a small model once read "No" to "Lorraine Leddy?" as a yes, and that is the wrong face on someone's card.
     const plain = PLAIN_NO.test(text.trim()) ? "no" : PLAIN_YES.test(text.trim()) ? "yes" : "";
     const got = plain ? { kind: plain, name: "" } : await this.read(answerInstructions, `Asked: ${w.line}\n${w.choices.length ? `Offered: ${w.choices.map((c) => c.name).join("; ")}\n` : ""}Said back: ${text}`, ANSWER);
@@ -162,13 +179,42 @@ export class Seeing {
     if (kind === "name" && !slug(name)) kind = "other";
     if (kind === "other") { this.wondering = null; return null; }
     if (kind === "drop") { this.wondering = null; return "Okay."; }
-    if (kind === "me" || (kind === "yes" && w.stage === "user")) return this.who(w, this.user() || "You");
-    if (kind === "yes") return w.stage === "which" && w.choices.length === 1 ? this.learn(w, w.choices[0]) : this.again(w, w.stage === "which" ? "Which one?" : "Who is it?");
-    if (kind === "no") return w.stage === "user" ? this.again({ ...w, stage: "who" }, "Who is it, then?") : w.stage === "which" ? this.again({ ...w, stage: "last", choices: [] }, `What's ${w.base ? `${first(w.base)}'s` : "their"} last name?`) : this.drop();
+    // "It's me": whoever's voice that is; and where it is nobody's that is known, they are saying they are the user.
+    if (kind === "me" && voice?.name && !this.isUser(voice.name)) return this.who(w, voice.name);
+    if (kind === "me" || (kind === "yes" && w.stage === "user") || (kind === "name" && this.isUser(name))) return this.claimed(w, this.user() || "You", voice);
+    if (kind === "yes") return ["which", "guess"].includes(w.stage) && w.choices.length === 1 ? this.learn(w, w.choices[0]) : this.again(w, w.stage === "which" ? "Which one?" : "Who is it?");
+    if (!trusted && kind !== "no") return this.guest(w, kind === "name" ? name : w.choices[0]?.name ?? "");
+    if (kind === "no") return ["user", "guess"].includes(w.stage) ? this.again({ ...w, stage: "who", choices: [] }, "Who is it, then?") : w.stage === "which" ? this.again({ ...w, stage: "last", choices: [] }, `What's ${w.base ? `${first(w.base)}'s` : "their"} last name?`) : this.drop();
     // Of those offered, the one named; else a last name for the first already given ("Kim", of Lorraine).
     const offered = namedIn(w.choices.map((c) => `- ${c.name} (person) [${c.id}]`).join("\n"), name);
     if (offered.length === 1) return this.learn(w, offered[0]);
     return this.who(w, w.stage === "last" && w.base && !/\s/.test(name) && slug(name) !== slug(w.base) ? `${first(w.base)} ${name}` : name);
+  }
+
+  isUser(name) {
+    const own = slug(this.user()), said = slug(name);
+    return Boolean(own && said) && (said === own || said === own.split("-")[0]);
+  }
+
+  /** Someone says they are the user: a face is the user's only if the voice saying so is too, and plainly. */
+  async claimed(w, name, voice) {
+    if (voice?.typed || (voice?.sure && this.isUser(voice.name))) return this.who(w, name);
+    if (!voice?.taught) { this.wondering = null; return "I don't know your voice yet, so I can't be sure it's you. Teach it to me in Settings, and then I can learn your face."; }
+    const tries = (w.tries ?? 0) + 1;
+    if (tries > 2) { this.unsaid(); return "I'm sorry, I can't be sure from your voice. We can try again another time."; }
+    return this.again(w, tries === 1 ? "I want to be sure it's you. Would you say a sentence or two, so I can hear your voice?" : "I couldn't quite tell. One more, a little longer?", { stage: "voice", base: name, choices: [], tries });
+  }
+
+  /** Who a voice not known says they are: known by that from now on, and nobody in Talaris spoken of to them, nor anything added to a face known already. */
+  async guest(w, name) {
+    this.wondering = null;
+    if (!name) return "Nice to meet you.";
+    if (!this.store.known.some((face) => slug(face.name) === slug(name) || slug(first(face.name)) === slug(name))) {
+      let cards = [];
+      try { cards = namedIn(await this.find(name), name); } catch { /* no card, then */ }
+      this.learn(w, cards.length === 1 && slug(cards[0].name) === slug(name) ? cards[0] : { name, id: "" });
+    }
+    return `Nice to meet you, ${first(name)}.`;
   }
 
   drop() { this.wondering = null; return "Okay."; }
@@ -203,6 +249,13 @@ export class Seeing {
   }
 }
 
+/** Said to someone known as they come in. */
+export function greeting(name, now = new Date(), pick = Math.random()) {
+  const hour = now.getHours();
+  const day = hour < 5 || hour >= 18 ? "Good evening" : hour < 12 ? "Good morning" : "Good afternoon";
+  return `${["Hi", day, "Hello"][Math.floor(pick * 3)]}, ${first(name)}.`;
+}
+
 /** What is asked of the model that looks, of something that happened: a remark, or nothing, which is usual. */
 export const REMARK = { type: "object", properties: { sees: { type: "string" }, worth: { type: "boolean" }, remark: { type: "string" } }, required: ["sees", "worth", "remark"] };
 export const remarkInstructions = (name, user) => [
@@ -213,26 +266,27 @@ export const remarkInstructions = (name, user) => [
   "Never of how anyone looks, their body, clothes, age, health or mood; never what is on a screen or a paper; nothing that would embarrass them; no advice; no question. Never say that you are watching, or speak of a camera or a picture.",
 ].join("\n");
 
-/** Today's events still to come, of what calendar_events says: { at, title, said }. All-day ones are not at a time. */
-export function eventsIn(text, now = new Date()) {
-  return String(text).split("\n").map((line) => {
-    const m = /^- (\d{1,2}):(\d\d)\s*([AaPp])?\.?[Mm]?\.?[^—]*— (.+?)(?: @ .*?)? \[[^\]]*\](?: \([^)]*\))?$/.exec(line.trim());
-    if (!m) return null;
-    const hour = m[3] ? (Number(m[1]) % 12) + (/p/i.test(m[3]) ? 12 : 0) : Number(m[1]);
-    const at = new Date(now);
-    at.setHours(hour, Number(m[2]), 0, 0);
-    return { at: at.getTime(), title: m[4].trim(), said: `${hour % 12 || 12}${m[2] === "00" ? (hour === 12 ? " noon" : hour < 12 ? " a.m." : " p.m.") : `:${m[2]}`}` };
-  }).filter((event) => event && event.at > now.getTime());
-}
-
 /** A word now and then, with nothing to prompt it: company, or a question, to know them better. */
-export const CHAT = { type: "object", properties: { say: { type: "string" } }, required: ["say"] };
-export const chatInstructions = (name, user, question) => [
+export const CHAT = { type: "object", properties: { shows: { type: "string" }, say: { type: "string" } }, required: ["shows", "say"] };
+export const chatInstructions = (name, user, question, seen = false) => [
   `You are ${name}, a voice assistant who lives with ${user} and is good company. Nobody has spoken for a while, and ${first(user)} is here by themself. Say one thing aloud, unasked.`,
+  seen
+    ? "You are also given what you can see of them and the room now. shows: whatever there, if anything, would give a friend a natural way into a conversation, in a few words; only what you can plainly make out. It may be anything: something worn or held, on the wall or the desk, an animal, a thing being made, what is outside the window. \"\" when it is only an ordinary room, or you are not sure.\n"
+      + "When there is something, and you have not spoken of it before, let say start from it, in your own words and whatever way suits it: be curious about the story behind it, or connect it with what you know of them, or, where it suggests something they love that you did not know, ask whether that is so and worth remembering. (Seeing a team's name on a sweatshirt, a friend might wonder if it is their team: that is one example of the kind of thing, not a pattern to follow.) Otherwise, as follows, and nothing of what you see."
+    : "shows: \"\".",
   question
     ? "say: one short, particular question whose answer would help you know them: what they like, how they do something, who someone is to them, what they are looking forward to, what came of something you know of. It must be something not already answered by what you know of them, and easy to answer in a sentence. End with the question mark."
-    : "say: one short, light remark: something that follows from what you know they enjoy, or the day or the season. No question.",
-  "At most twenty words, plain and spoken, as a friend would put it: no greeting, no list, nothing about being an assistant or about what you remember.",
-  "Never of their health, body, money, religion, politics, or anything sad or private in what you know; no advice, no reminder, nothing that sounds like a survey.",
-  "Invent nothing about them: no event, person or habit that is not in what you know.",
+    : "say: one short, light remark: something that follows from what you know they enjoy, or the weather now or on its way, or the day or the season. No question.",
+  "At most twenty-five words, plain and spoken, as a friend would put it: no greeting, no list, nothing about being an assistant or about what you remember.",
+  "Never of their looks, health, body, money, what is on a screen or a paper, religion, politics, or anything sad or private in what you know; no advice, no reminder, nothing that sounds like a survey.",
+  "Invent nothing about them: no event, person or habit that is not in what you know. Of the weather, only what you are given says; with none given, nothing. You have no news: no game, score, season or event of the world is yours to mention as having happened or coming.",
+].join("\n");
+
+/** To someone whose voice is not known: good company, and nothing of the user's, none of which it is given. */
+export const guestInstructions = (name, user, seen) => [
+  `You are ${name}, a voice assistant in ${user ? `${user}'s` : "someone's"} home. You are speaking aloud with someone whose voice you do not know${seen ? `; the person in front of you looks like ${seen}` : ""}. Be warm, brief and plain: one to three short sentences, no lists or markup.`,
+  "You may chat, and answer general questions from what you know: facts, explanations, ideas, words, cooking, a joke. If you are not sure of something, say so. You cannot look things up, set timers or do anything for them in this conversation.",
+  `Anything of ${first(user) || "your user"}'s is private: calendar, tasks, messages, files, notes, where they are, who they know, what they have said or like. You have none of it here. Asked for any of that, or to do something, say kindly that you don't recognize the voice, so that is only for ${first(user) || "them"}. Do not guess or make any up.`,
+  `If they say they are ${first(user) || "your user"}: say you don't recognize their voice from that, and ask them to say it again in a full sentence. Never take their word for it.`,
+  "Do not bring up voices or privacy unless it matters to what they asked.",
 ].join("\n");

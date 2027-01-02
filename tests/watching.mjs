@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,7 +26,7 @@ const program = (path, text) => { mkdirSync(dirname(path), { recursive: true });
 // The watcher: says what is put in a file, until its input is shut.
 const events = join(trial, "events");
 writeFileSync(events, "");
-program(join(trial, "faces/venv/bin/python"), `#!/bin/sh\ntail -n 0 -f ${events} & t=$!\ncat >/dev/null\nkill $t\n`);
+program(join(trial, "faces/venv/bin/python"), `#!/bin/sh\ntail -n 0 -f ${events} & t=$!\nwhile read l; do echo '{"type":"still","still":"aaaa"}'; done\nkill $t\n`);
 for (const model of ["face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"]) writeFileSync(join(trial, "faces", model), "");
 program(join(trial, "bin/fake-mic"), "#!/bin/sh\nexec sleep 1000\n");
 writeFileSync(join(trial, "camera"), "");
@@ -45,15 +45,17 @@ createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.par
   else say(m.id, {}); });`);
 
 // The model: what it reads of an answer, and what it would remark.
-let worth = true, asked = [], chats = [], chatTimes = [];
+let worth = true, asked = [], chats = [], chatPictures = [], chatTimes = [], guests = [];
 const ollama = createServer((request, response) => {
   let body = "";
   request.on("data", (d) => { body += d; }).on("end", () => {
     const r = JSON.parse(body || "{}"), system = r.messages?.[0]?.content ?? "", user = r.messages?.at(-1)?.content ?? "";
     let content = "Hm.";
+    if (request.url === "/api/show") return response.end(JSON.stringify({ capabilities: ["completion", "vision", "tools"] }));
     if (system.includes("asked its user who")) { const said = user.split("Said back: ")[1]; content = JSON.stringify({ kind: "name", name: said.replace(/^That's |\.$/g, "") }); }
     else if (r.format?.properties?.remark) { asked.push({ user, pictures: r.messages.at(-1).images.length }); content = JSON.stringify({ sees: "a box", worth, remark: "That's a big box." }); }
-    else if (r.format?.properties?.say) { chats.push(user); chatTimes.push(Date.now()); content = JSON.stringify({ say: "What's the first thing you ever roasted?" }); }
+    else if (/whose voice you do not know/.test(r.messages?.[0]?.content ?? "")) { guests.push(r); content = "That's only for Jeff, I'm afraid."; }
+    else if (r.format?.properties?.say) { chats.push(user); chatPictures.push(r.messages.at(-1).images?.length ?? 0); chatTimes.push(Date.now()); content = JSON.stringify({ say: "What's the first thing you ever roasted?" }); }
     else if (r.format) content = "{}";
     response.end(JSON.stringify({ message: { role: "assistant", content }, embeddings: [[1, 0]], done: true }) + "\n");
   });
@@ -66,7 +68,7 @@ writeFileSync(config, JSON.stringify({
   camera: join(trial, "camera"), ollama: { url: `http://127.0.0.1:${ollama.address().port}`, model: "fake", keepAlive: "1m" }, mcpServers: { talaris: { command: process.execPath, args: [join(trial, "talaris.mjs")], allow: "all" } },
 }));
 writeFileSync(join(trial, "key"), randomBytes(32).toString("base64") + "\n", { mode: 0o600 });
-const env = { ...process.env, PATH: `${join(trial, "bin")}:${process.env.PATH}`, HEYMORGAN_SOCKET: socket, HEYMORGAN_ROLE: "local", HEYMORGAN_CLIENT_FILE: join(trial, "client.json"), HEYMORGAN_POWER: join(trial, "power"),
+const env = { ...process.env, PATH: `${join(trial, "bin")}:${process.env.PATH}`, HEYMORGAN_SOCKET: socket, HEYMORGAN_ROLE: "local", HEYMORGAN_TELL_HERE: "1500", HEYMORGAN_CLIENT_FILE: join(trial, "client.json"), HEYMORGAN_POWER: join(trial, "power"),
   HEYMORGAN_FACES: join(trial, "faces"), HEYMORGAN_CONFIG: config, HEYMORGAN_MEMORY: join(trial, "memory"), HEYMORGAN_KEY_FILE: join(trial, "key") };
 const command = (line) => new Promise((resolve, reject) => {
   const client = connect(socket);
@@ -74,6 +76,7 @@ const command = (line) => new Promise((resolve, reject) => {
   client.on("connect", () => client.write(`${line}\n`)).on("data", (chunk) => { answer += chunk; }).on("error", reject);
   client.on("end", () => { try { resolve(JSON.parse(answer)); } catch { resolve({ raw: answer }); } });
 });
+const musing = (text, more = {}) => `mention ${JSON.stringify({ text, ...more })}`;
 const admin = (op, args = {}) => command(`admin ${JSON.stringify({ op, args })}`);
 
 let daemon, log = "", told = [];
@@ -105,10 +108,20 @@ try {
   now = (await admin("client.watch", { on: true })).watching;
   check("turned on, it is watched", now.watching && now.why === null && await until(() => watchers() === 1), JSON.stringify(now));
 
+  await command("mute on");
   tell({ type: "arrived", id: 1, prints: jeff, still: "aa" });
+  await sleep(700);
+  check("nobody asked after while she cannot listen", !said().length, said().at(-1));
+  await command("mute off");
   check("the first face is asked after as the user", await until(() => said().at(-1) === "Is that you, Jeff?"), said().at(-1));
   check("and then she listens", await until(() => told.some((e) => e.type === "state" && e.state === "listening"), 9000));
+  // Whose voice it is, as the device tells it before what was said.
+  const voice = (name, sure = true) => command(`seen ${JSON.stringify({ type: "voice", device: hostname(), ears: true, says: [], name, sure, taught: true })}`);
+  await voice(null, false);
   await command("say Yes.");
+  check("not in the user's voice, not believed", await until(() => /sure it's you/.test(said().at(-1))), said().at(-1));
+  await voice("Jeff");
+  await command("say It is me, Jeff, and I am sitting here at my desk.");
   check("known", await until(() => said().at(-1) === "Hello, Jeff. I'll know you now."), said().at(-1));
   await idle();
 
@@ -147,9 +160,17 @@ try {
   check("the face kept, and its card", faces?.length === 1 && faces[0].name === "Jeff Moore" && faces[0].person === "e_9" && !("prints" in faces[0]), JSON.stringify(faces));
   check("no face is on the disk to be read", readdirSync(join(trial, "memory/faces")).every((f) => !readFileSync(join(trial, "memory/faces", f), "utf8").includes("prints")));
 
+  await admin("client.watch", { chat: false });
   tell({ type: "arrived", id: 1, prints: jeff, still: "aa" });
   tell({ type: "arrived", id: 2, prints: lorraine, still: "aa" });
-  check("someone else is asked about", await until(() => said().at(-1) === "Who is that?"), said().at(-1));
+  // The hello done with, and nothing said back.
+  await until(() => said().length > 0);
+  await sleep(600);
+  await idle();
+  check("someone known is greeted", await until(() => /^(Hi|Hello|Good (morning|afternoon|evening)), Jeff\.$/.test(said()[0])), said()[0]);
+  check("someone else, come in with them, is asked about", await until(() => said().at(-1) === "Who is that?", 9000), said().at(-1));
+  await sleep(500);
+  await voice("Jeff");
   await command("say That's Lorraine.");
   check("which Lorraine", await until(() => said().at(-1) === "Lorraine Leddy, or Lorraine Kim?"), said().at(-1));
   await command("say That's Lorraine Leddy.");
@@ -159,6 +180,12 @@ try {
   await sleep(600);
   check("nothing of what the user is at, with company", asked.length === 1);
 
+  // A guest: answered, from nothing of the user's.
+  await command("guest What is Jeff doing today?");
+  check("a guest is answered", await until(() => said().at(-1) === "That's only for Jeff, I'm afraid."), said().at(-1));
+  const g = JSON.stringify(guests.at(-1));
+  check("with no tools, memory or talk of the user's", !guests.at(-1).tools && !/Budget review|memory topics|Lorraine Leddy, or|at my desk/.test(g) && g.includes("What is Jeff doing today?"), g);
+  await idle();
   await command("incognito on");
   const before = said().length;
   tell({ type: "arrived", id: 3, prints: Array(4).fill(face()), still: "aa" });
@@ -171,39 +198,44 @@ try {
   // A musing, what is coming up, and a word now and then: only to the user, seen to be there. Noon, wherever this is run.
   await stop();
   const zone = 12 - new Date().getUTCHours();
-  Object.assign(env, { TZ: `Etc/GMT${zone > 0 ? "-" : "+"}${Math.abs(zone)}`, HEYMORGAN_LOOK_AFTER: "400", HEYMORGAN_CHAT_APART: "2500" });
+  Object.assign(env, { TZ: `Etc/GMT${zone > 0 ? "-" : "+"}${Math.abs(zone)}`, HEYMORGAN_TELL_HERE: "400", HEYMORGAN_CHAT_APART: "2500" });
   await admin("client.watch", {}).catch(() => {});
   told = [];
   await start();
-  await admin("client.watch", { events: false, chat: false });
-  check("no musing said to an empty room", (await command("mention It looks like you're working on the budget.")).said === false && !said().length);
+  await admin("client.watch", { chat: false });
+  check("no musing said to an empty room", (await command(musing("It looks like you're working on the budget."))).said === false && !said().length);
+  // Snoozed as they come in, so there is no hello: nothing else is said for a minute after one.
+  await command("camera quiet");
   tell({ type: "arrived", id: 1, prints: jeff, still: "aa" });
   await sleep(400);
-  await command("camera quiet");
-  check("nor while snoozed", (await command("mention It looks like you're working on the budget.")).said === false);
+  check("nor while snoozed", (await command(musing("It looks like you're working on the budget."))).said === false);
   await command("camera quiet off");
-  check("a musing said", (await command("mention It looks like you're working on the budget.")).said === true && said().at(-1) === "It looks like you're working on the budget.");
+  check("a musing said", (await command(musing("It looks like you're working on the budget."))).said === true && said().at(-1) === "It looks like you're working on the budget.");
   await idle();
-  await admin("client.watch", { events: true });
-  await command("camera quiet off");
-  check("what is coming up", await until(() => /^Don't forget, you have Budget review at \d/.test(said().at(-1))), said().at(-1));
+  const due = musing("Don't forget, you have the budget at 3.", { key: "event:1", company: "Don't forget, you have something at 3." });
+  await sleep(1100);
+  check("one with a key", (await command(due)).said === true && said().at(-1).includes("the budget"));
   await idle();
   const reminders = said().length;
-  await sleep(1200);
-  check("once", said().length === reminders, said().at(-1));
+  check("is said once, and answered as said", (await command(due)).said === true && said().length === reminders, said().at(-1));
+  const record = await command("recent 20");
+  check("what she said unasked is in the history", JSON.stringify(record).includes("Don't forget, you have the budget at 3."), JSON.stringify(record).slice(0, 400));
   await admin("client.watch", { chat: true });
   await command("camera quiet off");
   check("a question now and then", await until(() => said().at(-1) === "What's the first thing you ever roasted?", 9000), said().at(-1));
   check("and she listens for the answer", await until(() => told.at(-1)?.state === "listening" || told.slice(-6).some((e) => e.state === "listening"), 9000));
   await idle();
   await until(() => chats.length > 1, 9000);
+  check("with a picture of just then", chatPictures[0] === 1, String(chatPictures));
   check("not taken up, she waits twice as long", chatTimes[1] - chatTimes[0] >= 5000, String(chatTimes[1] - chatTimes[0]));
   check("and knows what she asked before", chats.at(-1).includes("- What's the first thing you ever roasted?"));
   await idle();
   tell({ type: "arrived", id: 2, prints: Array(4).fill(face()), still: "aa" });
   await until(() => said().at(-1) === "Who is that?");
   await idle();
-  check("no musing in company", (await command("mention It looks like you're working on the budget.")).said === false);
+  await sleep(1100);
+  check("no musing in company", (await command(musing("It looks like you're working on the budget."))).said === false);
+  check("but what may be said there is", (await command(musing("You have lunch with Dana at 4.", { company: "You have something at 4." }))).said === true && said().at(-1) === "You have something at 4.", said().at(-1));
 } finally {
   await stop();
   if (failed) console.log(log.split("\n").slice(-25).join("\n"));

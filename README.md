@@ -289,7 +289,9 @@ network, and it is not built to be a service on the open internet.
 - **A camera watched** is off on every device until you turn it on there. The
   device finds faces itself, in memory. What goes to the brain is numbers for a
   face, and now and then a still to remark on, which is not kept. A face is kept
-  (sealed, as numbers, no picture) only once you say whose it is. It lets go of
+  (sealed, as numbers, no picture) only once you say whose it is, and yours only
+  when you say so in your own voice. Someone whose voice is not known can chat,
+  and is told nothing of yours. It lets go of
   the camera when another program wants it, in a meeting, and while the screen
   is shared.
 - **Devices.** When Morgan runs on a server, each device has its own key,

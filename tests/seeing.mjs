@@ -14,7 +14,8 @@ process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 process.env.HEYMORGAN_MEMORY = join(dir, "memory");
 process.env.HEYMORGAN_KEY_FILE = join(dir, "key");
 writeFileSync(join(dir, "key"), randomBytes(32).toString("base64") + "\n", { mode: 0o600 });
-const { Seeing, eventsIn, faceStore, namedIn } = await import("../seeing.mjs");
+const nineAm = () => new Date(2027, 0, 2, 9, 0);
+const { Seeing, faceStore, greeting, guestInstructions, namedIn } = await import("../seeing.mjs");
 
 let seed = 7;
 const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
@@ -29,9 +30,9 @@ const PLAIN = /^y/i;
 if (real) {
   const asked = async (line, offered, said) => {
     let got = null; const s = new Seeing({ store: { known: [] }, read: async (...a) => (got = await model(...a)), find: async () => "" });
-    s.learn = s.who = s.again = () => ""; s.wondering = { device: "d", prints: [], stage: "who", line, choices: offered.map((name, n) => ({ name, id: `e_${n}` })), base: "", t: Date.now() };
+    s.learn = s.who = s.claimed = s.again = () => ""; s.wondering = { device: "d", prints: [], stage: "who", line, choices: offered.map((name, n) => ({ name, id: `e_${n}` })), base: "", t: Date.now() };
     let kind = ""; s.again = (_w, line) => { kind = /Which|Who is it\?/.test(line) ? "yes" : "no"; return line; }; s.learn = () => { kind = "yes"; return ""; }; s.drop = () => { kind = "no"; return ""; };
-    await s.answer("d", said); return got ?? { kind: kind || (PLAIN.test(said) ? "yes" : "no"), name: "" };
+    await s.answer("d", said, { name: "Jeff", sure: true, taught: true }); return got ?? { kind: kind || (PLAIN.test(said) ? "yes" : "no"), name: "" };
   };
   const cases = [["Who is that?", [], "That's Lorraine.", "name", "Lorraine"], ["Who is that?", [], "Oh, that's my sister Ann Marie", "name", "Ann Marie"], ["Who is that?", [], "It's me, Morgan", "me"], ["Who is that?", [], "Never mind", "drop"],
     ["Who is that?", [], "Just the plumber", "drop"], ["Who is that?", [], "What time is it?", "other"], ["Lorraine Leddy?", ["Lorraine Leddy"], "Yes, that's her", "yes"], ["Lorraine Leddy?", ["Lorraine Leddy"], "No", "no"],
@@ -51,7 +52,8 @@ if (real) {
 const replies = [];
 let clock = 1_000_000;
 const made = (cards = CARDS) => new Seeing({ store: faceStore(join(dir, `faces-${Math.random()}`)), read: async () => replies.shift(), find: async () => cards, user: () => "Jeff Moore", now: () => clock });
-const say = (s, kind, name = "") => { replies.push({ kind, name }); return s.answer("laptop", "…"); };
+const ME = { name: "Jeff", sure: true, taught: true }, NOBODY = { name: null, sure: false, taught: true };
+const say = (s, kind, name = "", voice = ME) => { replies.length = 0; replies.push({ kind, name }); return s.answer("laptop", "…", voice); };
 const jeff = person(), lorraine = person(), ben = person();
 
 assert.deepEqual(namedIn(CARDS, "Lorraine").map((p) => p.id), ["e_1", "e_2"]);
@@ -79,6 +81,18 @@ clock += 3600_000;
 const back = s.arrived("laptop", { id: 3, prints: seen(lorraine) });
 assert.equal(back.who, "Lorraine Leddy");
 assert.equal(back.away, 3600);
+assert.equal(s.arrived("deck", { id: 9, prints: seen(lorraine) }).away, 0, "in view on another device: not just come in");
+s.left("deck", { id: 9 });
+// Somewhat like someone known: asked by that name; no, and who it is, then.
+{
+  const g = made();
+  g.store.learn({ name: "Lorraine Leddy", person: "e_1" }, seen(lorraine));
+  const away = person().map((x, i) => x - lorraine[i] * person().reduce((sum, y, k) => sum + y * lorraine[k] * 0, 0));
+  const mix = lorraine.map((x, i) => x * 0.37 + away[i] * 0.93), size = Math.hypot(...mix);
+  const half = Array(4).fill(mix.map((x) => x / size));
+  const got = g.arrived("laptop", { id: 1, prints: half });
+  if (got.score > 0.28 && got.score < 0.42) { assert.equal(got.ask, "Is that Lorraine?"); assert.equal(await say(g, "no"), "Who is it, then?"); g.unsaid(); assert.equal(g.arrived("laptop", { id: 1, prints: half }).ask, "Is that Lorraine?", "never said, asked again"); } else throw new Error(`not half like: ${got.score}`);
+}
 
 // One card that fits: asked by its whole name, as "Lorraine Leddy?"; no, and the last name is asked for.
 assert.equal(s.arrived("laptop", { id: 4, prints: seen(ben) }).ask, "Who is that?");
@@ -113,8 +127,34 @@ assert.equal(await s.answer("deck", "Ann"), null);
 // Forgotten, they are a stranger again; and nothing of them is on the disk.
 assert.ok(s.store.forget("Ben Ashe"));
 assert.equal(s.store.known.length, 1);
-// What is coming up, as calendar_events says it.
-const nine = new Date(2027, 0, 2, 9, 0);
-assert.deepEqual(eventsIn("Calendar 2027-01-02:\n- all day — Birthday [x]\n- 8:00 AM — Early call [Work]\n- 12:00 PM — Lunch [Work] (ev_1)\n- 2:30\u202fPM — Budget review @ Room 4 [Work]\n\nNOTE: x", nine).map((e) => [e.title, e.said]),
-  [["Lunch", "12 noon"], ["Budget review", "2:30"]]);
+// "It's me", of a face not seen before: only in the user's own voice, plainly; asked for a sentence or two, and then let be.
+{
+  const c = made();
+  const come = (id, who) => { clock += 600_000; return c.arrived("laptop", { id, prints: seen(who) }).ask; };
+  const stranger = person();
+  assert.equal(come(1, stranger), "Is that you, Jeff?");
+  assert.match(await say(c, "yes", "", NOBODY), /sure it's you/);
+  assert.match(await say(c, "other", "", NOBODY), /One more/);
+  assert.match(await say(c, "other", "", NOBODY), /can't be sure/);
+  assert.equal(c.store.known.length, 0, "not the user's voice, not the user's face");
+  c.left("laptop", { id: 1 });
+  come(2, jeff);
+  assert.match(await say(c, "me", "", { ...ME, sure: false }), /sure it's you/, "a word or two is not enough to go by");
+  assert.equal(await say(c, "other"), "Hello, Jeff. I'll know you now.");
+  c.left("laptop", { id: 2 });
+  come(3, stranger);
+  assert.match(await say(c, "name", "Jeff", NOBODY), /sure it's you/, "nor by name");
+  c.drop(); c.left("laptop", { id: 3 });
+  come(4, person());
+  assert.match(await say(c, "me", "", { name: null, sure: false, taught: false }), /don't know your voice yet/);
+  // Someone else in their own voice, not known: met, with nobody of Talaris's spoken of, and nothing added to a face known.
+  come(5, lorraine);
+  assert.equal(await say(c, "name", "Lorraine", NOBODY), "Nice to meet you, Lorraine.");
+  assert.equal(c.store.known.find((f) => f.name === "Lorraine").person, "");
+  come(6, person());
+  const kept = c.store.known.length;
+  assert.equal(await say(c, "name", "Lorraine", NOBODY), "Nice to meet you, Lorraine.");
+  assert.equal(c.store.known.length, kept);
+}
+assert.match(greeting("Jeff Moore", nineAm(), 0.5), /^Good morning, Jeff\.$/);
 console.log("ok   whose face it is, and who is that");
