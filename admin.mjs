@@ -119,6 +119,13 @@ export function createAdmin(d) {
     // Whether this device listens (1.30), and when it stops by itself: { on?, below? (battery %, 0 never), plugged? }.
     "client.listen": (args = {}) => { d.client.listen(args); return { listening: d.client.get().listening }; },
 
+    // Whether this device's camera is watched (1.32): { on?, plugged? }, and what may be said unasked, { remarks?, musings?, events?, chat? }; and what knowing faces needs, fetched.
+    "client.watch": (args = {}) => { d.client.watch(args); return { watching: d.client.get().watching }; },
+    "client.watch.install": () => { d.client.installFaces(); return { watching: d.client.get().watching }; },
+    // The faces known, on the brain: a name, the card in Talaris it is tied to, when learned. No picture is kept.
+    "faces.list": () => ({ faces: d.faces.list() }),
+    "faces.forget": ({ id }) => { d.faces.forget(id); return { faces: d.faces.list() }; },
+
     // ------------------------------------------------------------ devices (on a brain)
     // Every device that may reach this brain: a key each, connected or not. A new key is shown once.
     "devices.list": () => d.devices.list(),

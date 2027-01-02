@@ -86,6 +86,8 @@ A few things are true whichever setup you pick:
 | `sort.mjs` | What kind of turn this is (about you, the world, or now; whether it needs a tool, a sum, a reminder or the Oracle), decided before the model answers. |
 | `calc.mjs` | Arithmetic, done exactly rather than by the model. |
 | `briefing.mjs` | How the day's briefing (weather, calendar, tasks, news) and the news are to be told, from Talaris's own tools. |
+| `seeing.mjs` | Whose face it is, "Who is that?", and what may be said unasked to someone seen. |
+| `faces/` | The camera's watcher on a device (`watch.py`), faces found and told apart (`faces.py`), and what they need installed (`install.sh`). |
 | `weather.mjs` | The weather from Open-Meteo (no key): for a place named, where the asking device is, or `home`. |
 | `reminders.mjs` | Timers and reminders: working out when they are due. |
 | `speaker.mjs` | Taught voiceprints: the set every device shares, and a device's own. |
@@ -281,9 +283,15 @@ network, and it is not built to be a service on the open internet.
   file is not encrypted, and holds any access keys for tool servers.
 - **Changes to your services wait for a yes.** Morgan puts a change forward
   (a task created, an event moved) and makes it only when you agree.
-- **Looking is on request.** The screen, clipboard or camera is looked at only
-  when asked, and only on the device asked; a picture is kept only when you say
-  to keep it.
+- **Looking is on request**, unless you turn on watching the camera. The
+  screen, clipboard or camera is looked at only when asked, and only on the
+  device asked; a picture is kept only when you say to keep it.
+- **A camera watched** is off on every device until you turn it on there. The
+  device finds faces itself, in memory. What goes to the brain is numbers for a
+  face, and now and then a still to remark on, which is not kept. A face is kept
+  (sealed, as numbers, no picture) only once you say whose it is. It lets go of
+  the camera when another program wants it, in a meeting, and while the screen
+  is shared.
 - **Devices.** When Morgan runs on a server, each device has its own key,
   issued by the brain (`heymorgan devices add <device>`, shown once, stored only
   as a hash) and revocable (`heymorgan devices remove <device>`). A key gives full

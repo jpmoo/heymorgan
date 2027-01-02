@@ -1,10 +1,14 @@
 # Morgan's client protocol
 
-**Version 1.31**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
+**Version 1.32**, written 2026-10-23 from the code as it stands (`daemon.mjs`,
 `admin.mjs`, `env.mjs`, `access.mjs`, `speech.mjs`, `speaker.mjs`). It describes what the daemon does, not
 what it was meant to do; where the two differ, or where the behavior would
 surprise someone building on it, a **Note** says so.
 
+- **1.32** (2027-01-02): **a camera watched**: `camera`, `mention`, `seen`,
+  the `watching` and `unasked` events, `client.watch`, `faces.list` and
+  `faces.forget`. An `assistant` event `asks` when it is a question of hers,
+  which is listened after. Off on every device until turned on there.
 - **1.31** (2027-01-01): **timers by a button**: `reminders.add` sets one,
   `reminders.move` puts one off or brings it nearer.
 - **1.30** (2027-01-01): **whether a device listens** is kept over restarts, and
@@ -350,6 +354,9 @@ conversation that was nothing else); `recent` and `threads` do not.
 | `enroll <name> [--here \| --everywhere] [--aloud] [--device <device>]` | Teach a voice: the next six things said (each at least 1.5 s) are taken as samples, then the voiceprint is saved. Starts listening. Emits `enroll` as it goes, and `{ type: "enroll", name, saved }` at the end (`shared`, `device` or `here`). With the brain checking voices (1.11), a voice not yet taught anywhere is kept for every device; one taught already is kept as this device's own; `--here` keeps it as this device's own regardless, `--everywhere` replaces the shared one. `--aloud`: Morgan says each line for its person to repeat. `--device`: started on that device, which says the lines (one with no screen). | `{ ok, state }`, or `{ ok: false, error }` when the voice model is not installed where the device's speech is done, the brain cannot be reached, or no name was given |
 | `forget-voice <name> [--everywhere]` | Delete a voiceprint: this device's own if it has one (the shared one is then used here again), otherwise the shared one; `--everywhere`, both. | As `voices` |
 | `mute [on\|off] [hold]` | Whether this device listens (1.11), as a speaker's button held down does; no argument flips it. Kept over restarts (1.30); with `hold`, for now only, and the user's own choice left as it is. A muted device does not listen, and is not weighed when other devices hear the wake word. Emits `muted`. | `{ ok, muted, why, held }`, `why` being `off`, `held`, `battery` or `null` |
+| `camera [on\|off] [hold]` | Whether this device's camera is watched (1.32); no argument only asks. Kept over restarts; with `hold`, for now only (a meeting, the screen shared). `camera quiet [off]`: still watched, and nothing said unasked. Answers `watching`, `why`. |
+| `mention <words>` | Something to say aloud if the user is seen to be at this device, alone, and nothing else is going on (1.32): a musing of Talaris's. Answers `said`. |
+| `seen` | A device to its brain (1.32): `type` `arrived` (`id`, `prints`, `still`), `left`, `changed`, `glance`, `closed`, `unsaid`, `mention` (`text`), or `here` (`ids` in view, each minute; answered with those it `need`s told again). With each, `ears` and `says`: whether it can speak and listen, and what may be said there. Answers `say` and `asks`, if there is something to say. |
 
 ### Reminders, status, settings
 
@@ -386,6 +393,8 @@ missed while not connected is gone (use `recent` to catch up on the record).
 | `voice` | `name` (or `null`), `score` | A voice check, when only known voices are listened to: whose voice it was, and whether it passed (`name` is `null` if not). |
 | `enroll` | `name`, then `count` and `want`, or `cancelled: true`, or `saved` (1.11: `shared`, `device` or `here`) | A sample of a voice being taught was taken, the teaching was stopped, or the voice was kept. |
 | `muted` | `on` (1.11), `why` (1.30) | The device stopped listening or started again (its button, `mute`, or the battery). |
+| `watching` | `on`, `watching`, `why`, `remarks`, `musings`, `events`, `chat`, `plugged`, `camera`, `ready`, … | The camera turned on or off, held, or let go (1.32). `why`: `off`, `missing`, `none`, `held`, `battery`, `failed`, `busy`, `dark`. |
+| `unasked` | `device`, `say`, `asks` | The brain has something to say on that device, which says it, and listens after if it `asks` (1.32). |
 | `asleep` | `on` (1.22) | The device went to sleep or woke (`sleep`, its screen, or "wake up" said after the wake word). |
 | `user` | `text`, `at`, `when` | What the user said or typed, as Morgan took it. Attached files are listed after the text, each on a line starting "📎 ". |
 | `kind` | `kind`, and any of `follows`, `lookup`, `sum`, `oracle`, `change`, `reminder`, `keep`, `look`, `earlier`, `files` that are true | How the turn was sorted. Diagnostic; not meant for display. |
@@ -456,6 +465,10 @@ had. On a client the server's setting is the one that counts.
 |---|---|---|
 | `client.get` | — | `role`, `server`, `device`, `hasKey`, `connected`, `brainHere`, `housed`; on a device, `listening: { on, why, below, plugged, battery }` (1.30) |
 | `client.listen` | `on?`, `below?`, `plugged?` | `listening`, as above. `below`: stop at this battery percentage or under, 0 never; `plugged`: listen only when plugged in. This device's own, taken up at once (1.30) |
+| `client.watch` | `on?`, `plugged?`, `remarks?`, `musings?`, `events?`, `chat?` | `watching`. This device's own; off until turned on (1.32) |
+| `client.watch.install` | | Starts the download of what knowing faces needs, 66 MB, and answers at once (1.32) |
+| `faces.list` | | `faces`: `[{ id, name, person }]`, `person` a card in Talaris (1.32) |
+| `faces.forget` | `id` | `faces`, without it. For every device (1.32) |
 | `client.set` | `here: true`, or `server`, `key`; and `device` | `restart: true` |
 
 `brainHere` (1.11) is whether this device's brain is on this machine (its

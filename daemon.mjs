@@ -33,6 +33,7 @@ import * as weather from "./weather.mjs";
 import { BRIEFING, NEWS_TOLD, dayTasks } from "./briefing.mjs";
 import { createAccess } from "./access.mjs";
 import { closest, deviceStore, voiceStore } from "./speaker.mjs";
+import { CHAT, REMARK, Seeing, chatInstructions, eventsIn, remarkInstructions } from "./seeing.mjs";
 import { SPEECH_DEFAULTS, createSpeech, hasKokoro, remoteSpeech } from "./speech.mjs";
 import { turnsOf } from "./turns.mjs";
 
@@ -654,6 +655,14 @@ async function capture(source, args) {
   if (!DESK) {
     const got = await askClient("capture", { source, whole_screen: Boolean(args?.whole_screen), patient: Boolean(args?.patient) });
     return got?.text !== undefined ? { text: got.text } : Buffer.from(String(got?.data ?? ""), "base64");
+  }
+  // The camera being watched (below) is held by its watcher, which gives the picture.
+  if (source === "camera" && watcher) {
+    const bytes = await watchedStill();
+    if (bytes) {
+      emit({ type: "picture", source, mime: "image/jpeg", data: bytes.toString("base64") });
+      return bytes;
+    }
   }
   const file = join(RUNTIME, `heymorgan-look-${process.pid}.${source === "camera" ? "jpg" : "png"}`);
   try {
@@ -3205,6 +3214,181 @@ if (BRAIN) meetings = new Meetings({ dir: transcript.dir, embed: (text) => trans
 let history = []; // user, assistant and tool messages, without the system prompt
 const INCOGNITO_FILE = join(transcript.dir, "incognito"); // that it is on, and nothing else
 if (BRAIN) incognito = existsSync(INCOGNITO_FILE);
+// ---------------------------------------------------------------- what the cameras see, unasked
+//
+// A device whose camera is watched (below, "the camera, watched") tells the brain who comes and goes and what has
+// changed (`seen`, protocol 1.32), and is told what to say of it, if anything: "Who is that?" of a face not known, or,
+// seldom, a remark. Nothing while anything else is going on, nor while nothing is to be remembered.
+
+const SEEN = ["arrived", "left", "changed", "glance", "closed", "unsaid", "here", "mention"];
+const REMARKS_APART = 20 * 60_000; // between one remark and the next
+const LONG_AWAY = 60 * 60; // seconds: back after this long is something that happened
+let remarkedAt = 0;
+
+const deviceAsking = () => links.get(turnFrom)?.name ?? CLIENT.device ?? hostname();
+const quietHere = () => state === "idle" && !active && !proposals.length && !memoryHeld();
+
+const seeing = new Seeing({
+  user: () => cfg.userName ?? "",
+  read: async (system, user, format) => {
+    const response = await fetch(`${cfg.ollama.url}/api/chat`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(30_000),
+      body: JSON.stringify({ model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0 }, format,
+        messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
+    });
+    if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
+    return JSON.parse((await response.json()).message.content);
+  },
+  find: async (name) => {
+    const named = mcpTools.map((tool) => tool.function.name).filter((tool) => tool.endsWith("__talaris_find"));
+    const tool = named.find((entry) => !/desktop/i.test(entry)) ?? named[0];
+    return tool ? String(await mcpClients.get(tool.split("__")[0]).call("talaris_find", { query: name, kind: "person", limit: 20 })) : "";
+  },
+});
+
+async function seenBy({ device, type, ears = false, says = [], ...event }) {
+  // Whether it can be spoken and listened at, and what the user lets be said there unasked: as it last told.
+  watchedDevices.set(device, { ears, says, t: Date.now() });
+  const remarks = says.includes("remarks");
+  // Each minute, who it has in view: any of them this brain does not have (it was started again) it asks for.
+  if (type === "here") {
+    for (const id of [...seeing.room(device).keys()]) if (!(event.ids ?? []).includes(id)) seeing.left(device, { id });
+    return { need: (event.ids ?? []).filter((id) => !seeing.room(device).has(id)) };
+  }
+  // Something of Talaris's to say (a musing): only to the user, there by themself.
+  if (type === "mention") {
+    const line = String(event.text ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!line || !says.includes("musings") || !ears || !userAlone(device) || !quietHere() || Date.now() - spokeUp < 60_000) return {};
+    return unasked(line, false);
+  }
+  // Asked, but the device was busy by then and never said it: whatever is said next is no answer.
+  if (type === "unsaid") { seeing.wondering = null; return {}; }
+  if (type === "closed") { seeing.closed(device); return {}; }
+  if (type === "left") { seeing.left(device, event); return {}; }
+  // Incognito, or a demo on: nothing is made of a face, and nothing said.
+  if (memoryHeld()) return {};
+  let happened = "";
+  if (type === "arrived") {
+    const got = seeing.arrived(device, event, { mayAsk: ears && quietHere() });
+    console.log(`seeing: ${device}: ${got.ask ? "someone not known, asked about" : got.who ? "someone known" : "someone, not known for certain"} (${(got.score ?? 0).toFixed(2)})`);
+    if (got.ask) return unasked(got.ask, true);
+    // Not seen since Morgan started is not the same as away: she may have started a moment ago.
+    if (!got.who || got.away === null || got.away < LONG_AWAY) return {};
+    happened = `${got.who} has come into view, last seen ${spanSaid(got.away)} ago.`;
+  }
+  // Remarks are for the user with nobody else there but people known to them; of the room or what they are at, for them alone.
+  const { names, strangers } = seeing.inView(device);
+  const alone = userAlone(device);
+  if (!remarks || !ears || strangers || !names.length || (type !== "arrived" && !alone) || !quietHere() || Date.now() - remarkedAt < REMARKS_APART) return {};
+  if (type === "changed") happened = `Something in the room has changed while ${names[0]} was there. The first picture is from before, the second is now.`;
+  if (type === "glance") happened = `Nothing in particular: ${names[0]} has been there for ${spanSaid(Math.round((Date.now() - Math.min(...[...seeing.room(device).values()].map((p) => p.since))) / 1000))}.`;
+  const response = await fetch(`${cfg.ollama.url}/api/chat`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(90_000),
+    body: JSON.stringify({ model: visionModel(), stream: false, think: false, keep_alive: cfg.ollama.keepAlive, format: REMARK, options: { num_predict: 300 },
+      messages: [{ role: "system", content: remarkInstructions(cfg.name, cfg.userName) },
+        { role: "user", content: `${happened}\nIt is ${new Date().toLocaleString("en-US", { weekday: "long", hour: "numeric", minute: "2-digit" })}. In view: ${names.join(", ")}.`, images: [event.before, event.still].filter(Boolean) }] }),
+  });
+  if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
+  const got = JSON.parse((await response.json()).message.content);
+  const line = String(got.remark ?? "").replace(/\s+/g, " ").trim();
+  if (got.worth !== true || !line || line.length > 220 || !quietHere()) return {};
+  remarkedAt = Date.now();
+  return unasked(line, false);
+}
+
+const spanSaid = (s) => (s < 5400 ? `${Math.max(1, Math.round(s / 60))} minutes` : s < 129_600 ? `${Math.round(s / 3600)} hours` : `${Math.round(s / 86_400)} days`);
+
+/** Something for the device to say that nobody asked for: part of the conversation from here on. */
+function unasked(line, asks) {
+  if (lastActivity && Date.now() - lastActivity > cfg.idleResetMinutes * 60_000) reset();
+  lastActivity = Date.now();
+  began ||= lastActivity;
+  spokeUp = lastActivity;
+  history.push({ role: "assistant", content: line });
+  emit({ type: "assistant", text: line, unasked: true });
+  return { say: line, asks };
+}
+
+// By the clock, to the user, where a camera sees them: what is coming up in their calendar, a few minutes before; and now
+// and then something to be good company, or a question, to know them better. What they answer is a turn as any other, and
+// what is worth keeping of it is kept as it is from any.
+const watchedDevices = new Map(); // device → { ears, says, t }
+let spokeUp = 0; // when something was last said unasked
+const SOON = 10 * 60_000; // an event is spoken of this long before
+const CHAT_APART = Number(process.env.HEYMORGAN_CHAT_APART) || 90 * 60_000; // and twice that, and so on, each time nobody answers
+const CHATTED = join(MEMORY, "chatted.sealed"); // what was last asked or said so, not to be said again
+let coming = { t: 0, day: "", events: [] };
+const reminded = new Set();
+let chatGap = CHAT_APART;
+let chatAt = Date.now();
+let chatWaits = 0; // a question was put, and this is how many turns there had been
+
+const userAlone = (device) => { const { names, strangers } = seeing.inView(device); return !strangers && names.length === 1 && names[0] === cfg.userName; };
+
+/** Said on a device, at the brain's own bidding. */
+function speakUp(device, line, asks) {
+  const got = unasked(line, asks);
+  if (DESK) sayUnasked(got); else emit({ type: "unasked", device, ...got });
+}
+
+async function comingUp() {
+  const tool = newsTool()?.split("__")[0] ?? mcpTools.map((entry) => entry.function.name).find((name) => name.endsWith("__calendar_events"))?.split("__")[0];
+  const day = isoDay(Date.now());
+  if (!tool || (coming.day === day && Date.now() - coming.t < 5 * 60_000)) return coming.events;
+  coming = { ...coming, t: Date.now(), day }; // not asked again at once if this fails
+  coming.events = eventsIn(await mcpClients.get(tool).call("calendar_events", { date: day }), new Date());
+  return coming.events;
+}
+
+let lookingAfter = false;
+async function lookAfter() {
+  if (lookingAfter || !quietHere() || !cfg.userName) return;
+  const now = Date.now();
+  // Where the user is in view: the device that told of it last, if more than one sees them.
+  const [device, at] = [...watchedDevices].filter(([name, d]) => d.ears && now - d.t < 150_000 && seeing.inView(name).names.includes(cfg.userName)).sort((a, b) => b[1].t - a[1].t)[0] ?? [];
+  if (!device) return;
+  lookingAfter = true;
+  try {
+    if (at.says.includes("events")) {
+      for (const event of await comingUp()) {
+        const wait = event.at - Date.now(), key = `${event.at} ${event.title}`;
+        if (wait <= 0 || wait > SOON || reminded.has(key) || !quietHere()) continue;
+        reminded.add(key);
+        // With anyone else there, that there is something, and not what.
+        return speakUp(device, `Don't forget, you have ${userAlone(device) ? event.title : "something"} at ${event.said}.`, false);
+      }
+    }
+    if (!at.says.includes("chat") || !userAlone(device)) return;
+    const hour = new Date().getHours();
+    if (chatWaits && turnsHad > chatWaits) { chatGap = CHAT_APART; chatWaits = 0; }
+    const since = Math.min(...[...seeing.room(device).values()].map((p) => p.since));
+    const apart = Math.min(CHAT_APART, 10 * 60_000);
+    if (hour < 8 || hour >= 21 || now - Math.max(chatAt, spokeUp, lastActivity) < chatGap || now - since < apart) return;
+    chatAt = now;
+    let before = [];
+    try { before = JSON.parse(readSealed(CHATTED)); } catch { /* none yet */ }
+    // More often a question than not, while there is much she does not know.
+    const question = Math.random() < 0.65;
+    const system = chatInstructions(cfg.name, cfg.userName, question);
+    const response = await fetch(`${cfg.ollama.url}/api/chat`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(90_000),
+      body: JSON.stringify({ model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, format: CHAT, options: { temperature: 0.9, num_predict: 200 },
+        messages: [{ role: "system", content: system }, { role: "user", content: `It is ${new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}.\n\nWhat you know of them:\n${memoryText().slice(0, 24_000)}\n\nSaid by you before, never again in any words:\n${before.map((line) => `- ${line}`).join("\n") || "(nothing)"}` }] }),
+    });
+    if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
+    const line = String(JSON.parse((await response.json()).message.content).say ?? "").replace(/\s+/g, " ").trim();
+    if (!line || line.length > 240 || !quietHere() || !userAlone(device)) return;
+    writeSealed(CHATTED, JSON.stringify([...before, line].slice(-60)));
+    const asks = line.endsWith("?");
+    // Not taken up, she waits twice as long before the next: never a pest.
+    chatWaits = asks ? turnsHad || 0.5 : 0;
+    chatGap = asks ? Math.min(chatGap * 2, 8 * 3600_000) : CHAT_APART;
+    speakUp(device, line, asks);
+  } finally { lookingAfter = false; }
+}
+let turnsHad = 0;
+if (BRAIN) setInterval(() => lookAfter().catch((error) => console.error(`seeing: ${error.message}`)), Number(process.env.HEYMORGAN_LOOK_AFTER) || 20_000).unref();
+
 // ---------------------------------------------------------------- the news, and the day's briefing
 //
 // Both are the user's own Talaris's to tell: the news as its News page has it, their calendar, their tasks. Read here
@@ -3806,8 +3990,27 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     }
   }
   if (!text) return setState("idle");
+  // "That's Lorraine", to "Who is that?" (seeing.mjs): answered there, and not a turn for the model.
+  if (seeing.wondering && !files.length && !given.length) {
+    const before = turn;
+    setState("thinking");
+    let line = null;
+    try { line = await seeing.answer(deviceAsking(), text); } catch (error) { console.error(`seeing: ${error.message}`); seeing.wondering = null; }
+    if (turn !== before) return;
+    if (line) {
+      emit({ type: "user", text });
+      history.push({ role: "user", content: text }, { role: "assistant", content: line });
+      lastActivity = Date.now();
+      sheAsked = line.endsWith("?");
+      emit({ type: "assistant", text: line, asks: sheAsked });
+      speakDelta(`${line} `);
+      speakFlush();
+      return finishSpeaking();
+    }
+  }
   if (lastActivity && Date.now() - lastActivity > cfg.idleResetMinutes * 60_000) reset();
   const mine = ++turn;
+  turnsHad++;
   const unkept = incognito;
   lastActivity = Date.now();
   began ||= lastActivity;
@@ -4887,10 +5090,15 @@ function finishSpeaking() {
   closePlayer();
   if (state !== "thinking" && state !== "speaking") return;
   setState("idle");
-  const invite = spokenTurn && canSpeak() && cfg.followUpSeconds > 0;
+  // A question of her own is listened after, and for longer, whatever follow-ups are set to: it was not expected.
+  const patience = Math.max(cfg.followUpSeconds, sheAsked ? ASKED_SECONDS : 0);
+  sheAsked = false;
+  const invite = spokenTurn && canSpeak() && patience > 0;
   spokenTurn = false;
-  if (invite) startActive(cfg.followUpSeconds);
+  if (invite) startActive(patience);
 }
+const ASKED_SECONDS = 12;
+let sheAsked = false;
 
 function stopSpeech() {
   voiceEpoch++;
@@ -5479,7 +5687,7 @@ function handle(line, socket) {
   // A client answers what concerns its own microphone, speaker and voices,
   // and hands everything else to the server.
   if (ROLE === "client") {
-    const local = ["toggle", "speak", "watch", "voices", "forget-voice", "mute", "sleep"].includes(command) || (command === "enroll" && !rest.includes("--device"))
+    const local = ["toggle", "speak", "watch", "voices", "forget-voice", "mute", "sleep", "camera", "mention"].includes(command) || (command === "enroll" && !rest.includes("--device"))
       || (command === "admin" && /"op"\s*:\s*"(voices|client)\./.test(line))
       // The voices to choose from are where speech is made; a preview is heard here, wherever it is made.
       || (command === "admin" && /"op"\s*:\s*"voice\./.test(line) && (!onBrain("tts") || /"op"\s*:\s*"voice\.preview"/.test(line)));
@@ -5507,6 +5715,18 @@ function handle(line, socket) {
       if (rest[1] === "hold") setHeld(rest[0] !== "off");
       else setMuted(rest[0] === "off" ? false : rest[0] === "on" ? true : !muted);
       return reply({ ok: true, ...hearing() });
+    case "camera":
+      // camera [on | off] [hold] (1.32): whether this device's camera is watched, kept over restarts; with hold, for now only, as mute's is.
+      if (rest[1] === "hold") { watchHeld = rest[0] !== "on"; settleWatching(); }
+      // camera quiet [off]: still watched, and nothing said unasked (Talaris, while notifications are snoozed).
+      else if (rest[0] === "quiet") { hushed = rest[1] !== "off"; tellHere(); }
+      else if (rest[0]) setWatching({ on: rest[0] === "on" });
+      return reply({ ok: true, ...watchingNow() });
+    case "mention":
+      // mention <words> (1.32): a musing of Talaris's, said aloud if the user is seen to be there, and lets it be.
+      if (!watcher) return reply({ ok: true, said: false });
+      tellSeen({ type: "mention", text: rest.join(" ") }).then((got) => { sayUnasked(got ?? {}); reply({ ok: true, said: Boolean(got?.say) }); });
+      return;
     case "sleep":
       // sleep [on | off] (1.22): only "wake up", after the wake word, is answered, and that by waking.
       setAsleep(rest[0] === "off" ? false : rest[0] === "on" ? true : !asleep);
@@ -5746,6 +5966,15 @@ function handle(line, socket) {
       muse(request).then((got) => reply({ ok: true, model: cfg.ollama.model, ...got }), (error) => reply({ ok: false, error: error.message }));
       return;
     }
+    case "seen": {
+      // What a device's camera saw (1.32): { device, type, ears, remarks, … } in; { ok, say?, asks? } out, for it to say aloud.
+      let request;
+      try { request = JSON.parse(rest.join(" ")); } catch { return reply({ ok: false, error: "seen wants JSON: { device, type }" }); }
+      if (!SEEN.includes(request?.type) || !request.device) return reply({ ok: false, error: `seen's type is ${SEEN.join(", ")}` });
+      if (request.type === "arrived" && !(Array.isArray(request.prints) && request.prints.length && request.prints.every((print) => Array.isArray(print) && print.length === 128 && print.every(Number.isFinite)))) return reply({ ok: false, error: "arrived wants prints" });
+      seenBy(request).then((got) => reply({ ok: true, ...got }), (error) => { console.error(`seeing: ${error.message}`); reply({ ok: false, error: error.message }); });
+      return;
+    }
     case "notice": {
       // More to notice of what the user is at (1.29): { op: "finished" | "promises" | "earlier", title, what?, site?, text, task? |
       // today? | earlier?: [{ title, text }] } in; { ok, model, finished, why | promises: [{ text, due }] | which, why } out.
@@ -5931,6 +6160,10 @@ const admin = createAdmin({
     const [chatSees, visionSees] = await Promise.all([sees(chat), vision === chat ? null : sees(vision)]);
     return { chat, chatSees, vision, chosen: Boolean(cfg.visionModel), visionSees: vision === chat ? chatSees : visionSees };
   },
+  faces: {
+    list: () => seeing.store.known.map(({ file, name, person, t, prints }) => ({ id: file, name, person, t, samples: prints.length })),
+    forget: (id) => seeing.store.forget(String(id ?? "")),
+  },
   hold: {
     get: () => ({ held: heldForDemo(), until: heldForDemo() ? new Date(memoryHeldUntil).toISOString() : null }),
     set(on, hours) {
@@ -5947,7 +6180,7 @@ const admin = createAdmin({
       role: ROLE, server: CLIENT.server ?? "", device: CLIENT.device ?? hostname(), hasKey: Boolean(CLIENT.key), connected: Boolean(homeLink),
       brainHere: ROLE === "server" || ROLE === "local" || isHere(CLIENT.server), housed: HOUSED,
       // Whether this device listens, and when it stops by itself (1.30).
-      ...(DESK ? { listening: { on: !muted, why: whyNot(), below: listening.below, plugged: listening.plugged, battery: Boolean(battery()) } } : {}),
+      ...(DESK ? { listening: { on: !muted, why: whyNot(), below: listening.below, plugged: listening.plugged, battery: Boolean(battery()) }, watching: watchingNow() } : {}),
     }),
     listen({ on, below, plugged }) {
       if (!DESK) throw new Error("Morgan has no microphone here.");
@@ -5956,6 +6189,8 @@ const admin = createAdmin({
       if (below !== undefined || plugged !== undefined) { overBattery = false; saveListening(); checkBattery(); }
       if (typeof on === "boolean") setMuted(!on);
     },
+    watch: (args) => setWatching(args),
+    installFaces,
     set({ here, server, key, device }) {
       if (here) return serveHere({ device });
       mkdirSync(dirname(CLIENT_FILE), { recursive: true });
@@ -6636,6 +6871,13 @@ function fromHome(event) {
       // A reminder going off is said aloud by every client that can speak (one set, changed or cancelled is not).
       if (!event.set && !event.cancelled && canSpeak()) { ownSpoken = true; ownTurn = true; spokenTurn = true; quiet = false; }
       return;
+    case "assistant":
+      if (event.asks && ownSpoken) sheAsked = true;
+      emit(event);
+      return;
+    case "unasked":
+      if (event.device === (CLIENT.device ?? hostname())) sayUnasked(event);
+      return;
     case "level":
       return; // the server has no voice of its own to measure
     default:
@@ -6914,6 +7156,162 @@ function setHeld(on) {
   settleListening();
 }
 
+// ---------------------------------------------------------------- the camera, watched
+//
+// Off until the user turns it on, on each device by itself. Its watcher (faces/watch.py) is a program of its own: it
+// holds the camera, keeps its pictures in memory, and tells only who came and went and what has changed. That goes to the
+// brain (`seen`), which says what, if anything, is to be said here. Not watched while it is held (a meeting, a screen
+// shared), on the battery if the user says so, or while another program has the camera.
+
+const FACES = process.env.HEYMORGAN_FACES ?? join(SHARE, "faces");
+const FACES_PYTHON = join(FACES, "venv", "bin", "python");
+const WATCHING = join(dirname(CLIENT_FILE), "watching.json");
+// What may be said unasked, each by its own switch: what she sees, Talaris's musings, what is coming up, and a word now and then.
+const SAYS = ["remarks", "musings", "events", "chat"];
+const watching = { on: false, plugged: true, ...Object.fromEntries(SAYS.map((what) => [what, true])), ...readWatching() };
+let hushed = false; // notifications are snoozed: watched, and nothing said
+const inRoom = new Map(); // id → what was told as they arrived, for a brain started again since
+let watchHeld = false;
+let watchBattery = false; // the battery is a reason not to
+let watchBusy = false; // another program has the camera
+let watchDark = false; // it gives nothing but black: a shutter closed, or stuck
+let watcher = null;
+let watchFailed = "";
+let installing = null;
+let stillWanted = null;
+
+function readWatching() {
+  try {
+    const kept = JSON.parse(readFileSync(WATCHING, "utf8"));
+    return { on: kept.on === true, plugged: kept.plugged !== false, ...Object.fromEntries(SAYS.map((what) => [what, kept[what] !== false])) };
+  } catch { return {}; }
+}
+
+const facesHere = () => ["face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx", "venv/bin/python"].every((file) => existsSync(join(FACES, file)));
+const whyNotWatching = () => (!watching.on ? "off" : !facesHere() ? "missing" : !present("camera") ? "none" : watchHeld ? "held" : watchBattery ? "battery" : watchFailed ? "failed" : watchBusy ? "busy" : watchDark ? "dark" : null);
+const watchingNow = () => ({
+  on: watching.on, watching: Boolean(watcher) && !watchBusy, why: whyNotWatching(), plugged: watching.plugged, ...Object.fromEntries(SAYS.map((what) => [what, watching[what]])),
+  failed: watchFailed, camera: present("camera"), ready: facesHere(), installing: Boolean(installing), battery: Boolean(battery()),
+});
+
+function setWatching({ on, plugged, ...says }) {
+  if (!DESK) throw new Error("There is no camera here.");
+  if (typeof on === "boolean") { watching.on = on; watchFailed = ""; }
+  for (const what of SAYS) if (typeof says[what] === "boolean") watching[what] = says[what];
+  if (typeof plugged === "boolean") watching.plugged = plugged;
+  mkdirSync(dirname(WATCHING), { recursive: true });
+  writeFileSync(WATCHING, JSON.stringify(watching) + "\n", { mode: 0o600 });
+  settleWatching();
+}
+
+let toldWatching = "";
+function settleWatching() {
+  const now = watching.on && watching.plugged ? battery() : null;
+  watchBattery = Boolean(now) && !now.plugged;
+  const why = whyNotWatching();
+  if (why && !["busy", "dark"].includes(why) && watcher) {
+    const ending = watcher;
+    watcher = null;
+    watchBusy = watchDark = false;
+    inRoom.clear();
+    // Its input shut, it lets go of the camera and ends; killed outright, its reader would hold on a moment longer.
+    ending.stdin.end();
+    setTimeout(() => ending.kill("SIGKILL"), 3000).unref();
+    tellSeen({ type: "closed" });
+  } else if (!why && !watcher) startWatcher();
+  const said = JSON.stringify([Boolean(watcher) && !watchBusy, whyNotWatching()]);
+  if (said !== toldWatching) {
+    if (toldWatching || watching.on) console.error(`camera: ${whyNotWatching() ? `not watched (${whyNotWatching()})` : "watched"}`);
+    toldWatching = said;
+    emit({ type: "watching", ...watchingNow() });
+  }
+}
+
+function startWatcher() {
+  const mine = spawn(FACES_PYTHON, [join(dirname(fileURLToPath(import.meta.url)), "faces", "watch.py"), realpathSync(cfg.camera)],
+    { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, HEYMORGAN_FACES: FACES } });
+  watcher = mine;
+  mine.stdin.on("error", () => {});
+  let partial = "", trouble = "";
+  mine.stdout.setEncoding("utf8").on("data", (text) => {
+    partial += text;
+    const lines = partial.split("\n");
+    partial = lines.pop();
+    for (const line of lines) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (watcher === mine) watched(event);
+    }
+  });
+  mine.stderr.setEncoding("utf8").on("data", (text) => { trouble = (trouble + text).slice(-400); });
+  mine.on("error", (error) => { trouble = error.message; });
+  mine.on("close", (code) => {
+    if (watcher !== mine) return;
+    watcher = null;
+    watchBusy = watchDark = false;
+    inRoom.clear();
+    tellSeen({ type: "closed" });
+    watchFailed = trouble.trim().split("\n").pop() || `it ended with ${code}`;
+    console.error(`camera: the watcher stopped: ${watchFailed}`);
+    settleWatching();
+    // Tried again after a while: a camera unplugged, or not yet woken.
+    setTimeout(() => { watchFailed = ""; settleWatching(); }, 5 * 60_000).unref();
+  });
+}
+
+const tellSeen = (event) => {
+  const body = { device: CLIENT.device ?? hostname(), ears: !muted && !asleep && !hushed && canSpeak(), says: SAYS.filter((what) => watching[what]), ...event };
+  return (ROLE === "client" ? remote(`seen ${JSON.stringify(body)}`, 120_000) : seenBy(body)).catch((error) => { console.error(`seeing: ${error.message}`); return {}; });
+};
+
+/** Said here, though nobody asked; and, where it is a question, listened after for the answer. Nothing else going on, or not at all. */
+function sayUnasked({ say, asks }) {
+  if (!say) return;
+  if (state !== "idle" || active || muted || hushed || !canSpeak()) { if (asks) tellSeen({ type: "unsaid" }); return; }
+  quiet = false;
+  spokenTurn = Boolean(asks);
+  sheAsked = Boolean(asks);
+  setState("thinking");
+  speakText(say);
+  finishSpeaking();
+}
+
+// Each minute the brain is told who is in view, and gives back those it does not know of.
+async function tellHere() {
+  if (!watcher || watchBusy) return;
+  const { need } = await tellSeen({ type: "here", ids: [...inRoom.keys()] }) ?? {};
+  for (const id of need ?? []) if (inRoom.has(id)) sayUnasked(await tellSeen(inRoom.get(id)) ?? {});
+}
+
+async function watched(event) {
+  if (event.type === "still") return stillWanted?.(Buffer.from(event.still, "base64"));
+  if (event.type === "dark") { watchDark = event.on; return settleWatching(); }
+  if (event.type === "busy") { watchBusy = event.on; return settleWatching(); }
+  if (event.type === "arrived") { const { still, ...kept } = event; inRoom.set(event.id, kept); }
+  if (event.type === "left") inRoom.delete(event.id);
+  sayUnasked(await tellSeen(event) ?? {});
+}
+
+function watchedStill() {
+  return new Promise((resolve) => {
+    const late = setTimeout(() => { stillWanted = null; resolve(null); }, 4000);
+    stillWanted = (bytes) => { clearTimeout(late); stillWanted = null; resolve(bytes.length ? bytes : null); };
+    watcher.stdin.write("still\n");
+  });
+}
+
+/** What knowing faces needs, fetched (faces/install.sh): when the user asks for it, never by itself. */
+function installFaces() {
+  installing ??= new Promise((resolve, reject) => {
+    const child = spawn("sh", [join(dirname(fileURLToPath(import.meta.url)), "faces", "install.sh"), FACES], { stdio: ["ignore", "ignore", "pipe"] });
+    let trouble = "";
+    child.stderr.setEncoding("utf8").on("data", (text) => { trouble = (trouble + text).slice(-500); });
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(trouble.trim().split("\n").pop() || "It could not be installed."))));
+  }).then(() => { watchFailed = ""; }, (error) => { console.error(`camera: not installed: ${error.message}`); watchFailed = error.message; })
+    .finally(() => { installing = null; settleWatching(); emit({ type: "watching", ...watchingNow() }); });
+}
+
 if (DESK) {
   startSpotter();
   startVoices();
@@ -6924,6 +7322,9 @@ if (DESK) {
   else startListening();
   startLights();
   setInterval(checkBattery, 15_000).unref();
+  settleWatching();
+  setInterval(settleWatching, 15_000).unref();
+  setInterval(tellHere, 60_000).unref();
 }
 if (BRAIN) connectMcpServers();
 
@@ -7029,6 +7430,7 @@ function shutdown() {
   ownSpeech.stop();
   brainSpeech?.stop();
   lightsHelper?.kill("SIGTERM");
+  watcher?.stdin.end();
   stopSpeech();
   stopOracle();
   for (const client of mcpClients.values()) client.stop();
