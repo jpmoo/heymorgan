@@ -37,7 +37,7 @@ if (real) {
   const cases = [["Who is that?", [], "That's Lorraine.", "name", "Lorraine"], ["Who is that?", [], "Oh, that's my sister Ann Marie", "name", "Ann Marie"], ["Who is that?", [], "It's me, Morgan", "me"], ["Who is that?", [], "Never mind", "drop"],
     ["Who is that?", [], "Just the plumber", "drop"], ["Who is that?", [], "What time is it?", "other"], ["Lorraine Leddy?", ["Lorraine Leddy"], "Yes, that's her", "yes"], ["Lorraine Leddy?", ["Lorraine Leddy"], "No", "no"],
     ["Lorraine Leddy, or Lorraine Kim?", ["Lorraine Leddy", "Lorraine Kim"], "The second one", "name", "Lorraine Kim"], ["Lorraine Leddy, or Lorraine Kim?", ["Lorraine Leddy", "Lorraine Kim"], "Leddy", "name", "Leddy"],
-    ["Is that you, Jeff?", [], "Yep", "yes"], ["Is that you, Jeff?", [], "No, that's Ben", "name", "Ben"], ["Who is that?", [], "Set a timer for ten minutes", "other"]];
+    ["Is that you, Jeff? I don't think I've seen your face before. How are you?", [], "I'm doing well, just having some coffee.", "me"], ["Is that you, Jeff? I don't think I've seen your face before. How are you?", [], "What's the weather today?", "other"], ["Is that you, Jeff?", [], "Yep", "yes"], ["Is that you, Jeff?", [], "No, that's Ben", "name", "Ben"], ["Who is that?", [], "Set a timer for ten minutes", "other"]];
   let wrong = 0;
   for (const [line, offered, said, kind, name] of cases) {
     const got = await asked(line, offered, said);
@@ -62,15 +62,15 @@ assert.deepEqual(namedIn(CARDS, "Ann"), []);
 
 // Nobody known: the one in front is asked after as the user, and known from then on, on any device.
 let s = made();
-assert.equal(s.arrived("laptop", { id: 1, prints: seen(jeff) }).ask, "Is that you, Jeff?");
-assert.equal(await say(s, "yes"), "Hello, Jeff. I'll know you now.");
+assert.equal(s.arrived("laptop", { id: 1, prints: seen(jeff) }).ask, "Is that you, Jeff? I don't think I've seen your face before. How are you?");
+assert.equal(await say(s, "yes"), "There you are, Jeff. I'll know your face now.");
 assert.equal(s.store.known[0].person, "e_9", "tied to their own card");
 assert.equal(s.arrived("deck", { id: 1, prints: seen(jeff) }).who, "Jeff Moore");
 
 // "Who is that?" "That's Lorraine." "Lorraine Leddy, or Lorraine Kim?" "Leddy."
 clock += 600_000;
 assert.equal(s.arrived("laptop", { id: 2, prints: seen(lorraine) }).ask, "Who is that?");
-assert.deepEqual(s.inView("laptop"), { names: ["Jeff Moore"], strangers: 1 });
+assert.deepEqual(s.inView("laptop"), { names: ["Jeff Moore"], strangers: 1, me: true });
 assert.equal(await say(s, "name", "Lorraine"), "Lorraine Leddy, or Lorraine Kim?");
 assert.equal(await say(s, "name", "Leddy"), "Got it. I'll know Lorraine next time.");
 assert.equal(s.store.known.find((f) => f.name === "Lorraine Leddy").person, "e_1");
@@ -132,18 +132,18 @@ assert.equal(s.store.known.length, 1);
   const c = made();
   const come = (id, who) => { clock += 600_000; return c.arrived("laptop", { id, prints: seen(who) }).ask; };
   const stranger = person();
-  assert.equal(come(1, stranger), "Is that you, Jeff?");
-  assert.match(await say(c, "yes", "", NOBODY), /sure it's you/);
-  assert.match(await say(c, "other", "", NOBODY), /One more/);
+  assert.equal(come(1, stranger), "Is that you, Jeff? I don't think I've seen your face before. How are you?");
+  assert.match(await say(c, "yes", "", NOBODY), /sure of your voice/);
+  assert.match(await say(c, "other", "", NOBODY), /a little more/);
   assert.match(await say(c, "other", "", NOBODY), /can't be sure/);
   assert.equal(c.store.known.length, 0, "not the user's voice, not the user's face");
   c.left("laptop", { id: 1 });
   come(2, jeff);
-  assert.match(await say(c, "me", "", { ...ME, sure: false }), /sure it's you/, "a word or two is not enough to go by");
-  assert.equal(await say(c, "other"), "Hello, Jeff. I'll know you now.");
+  assert.match(await say(c, "me", "", { ...ME, sure: false }), /sure of your voice/, "a word or two is not enough to go by");
+  assert.equal(await say(c, "other"), "There you are, Jeff. I'll know your face now.");
   c.left("laptop", { id: 2 });
   come(3, stranger);
-  assert.match(await say(c, "name", "Jeff", NOBODY), /sure it's you/, "nor by name");
+  assert.match(await say(c, "name", "Jeff", NOBODY), /sure of your voice/, "nor by name");
   c.drop(); c.left("laptop", { id: 3 });
   come(4, person());
   assert.match(await say(c, "me", "", { name: null, sure: false, taught: false }), /don't know your voice yet/);
@@ -155,6 +155,23 @@ assert.equal(s.store.known.length, 1);
   const kept = c.store.known.length;
   assert.equal(await say(c, "name", "Lorraine", NOBODY), "Nice to meet you, Lorraine.");
   assert.equal(c.store.known.length, kept);
+}
+// The user known only as "Jeff", with more than one Jeff in Talaris: never asked which; and one kept before it was marked is, by their voice.
+{
+  const two = "- Jeff Moore (person) [e_9]\n- Jeff Bender (person) [e_8]";
+  const c = new Seeing({ store: faceStore(join(dir, "faces-one-name")), read: async () => replies.shift(), find: async () => two, user: () => "Jeff", now: () => clock, word: async (line) => (line.endsWith("?") ? "So?" : "Snow and all, there you are, Jeff!") });
+  clock += 600_000;
+  c.arrived("laptop", { id: 1, prints: seen(jeff) });
+  assert.equal(await say(c, "me"), "Snow and all, there you are, Jeff!");
+  assert.ok(c.inView("laptop").me);
+  const o = new Seeing({ store: faceStore(join(dir, "faces-before")), read: async () => null, find: async () => two, user: () => "Jeff", now: () => clock });
+  o.store.learn({ name: "Jeff Moore", person: "e_9" }, seen(jeff));
+  o.arrived("laptop", { id: 1, prints: seen(jeff) });
+  assert.ok(!o.inView("laptop").me);
+  o.heard("laptop", { ...ME, sure: false });
+  assert.ok(!o.inView("laptop").me);
+  o.heard("laptop", ME);
+  assert.ok(o.inView("laptop").me && o.store.known.length === 1 && o.store.known[0].me && o.store.known[0].prints.length === seen(jeff).length);
 }
 assert.match(greeting("Jeff Moore", nineAm(), 0.5), /^Good morning, Jeff\.$/);
 console.log("ok   whose face it is, and who is that");

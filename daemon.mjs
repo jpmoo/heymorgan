@@ -33,7 +33,7 @@ import * as weather from "./weather.mjs";
 import { BRIEFING, NEWS_TOLD, dayTasks } from "./briefing.mjs";
 import { createAccess } from "./access.mjs";
 import { closest, deviceStore, voiceStore } from "./speaker.mjs";
-import { CHAT, REMARK, Seeing, chatInstructions, greeting, guestInstructions, remarkInstructions } from "./seeing.mjs";
+import { CHAT, REMARK, Seeing, chatInstructions, greeting, WORD, wordInstructions, guestInstructions, remarkInstructions } from "./seeing.mjs";
 import { SPEECH_DEFAULTS, createSpeech, hasKokoro, remoteSpeech } from "./speech.mjs";
 import { turnsOf } from "./turns.mjs";
 
@@ -1846,11 +1846,20 @@ const NOTICE = {
       + "For example, what they said of the day does not fit what is on the calendar; a poor night before a full day, or before an empty one; a good run; a change over the week; a reading well off their usual; a low mood with an evening free. These are only examples: look for what is really there.\n"
       + "think: in under thirty words, what stands out, or why nothing does.\n"
       + "worth: false when everything is about usual, when it would only read their numbers back to them, or when it is what was said lately in other words, even if a number has changed. An ordinary day is false.\n"
-      + "say: with true, one or two short spoken sentences to the user, warm, plain and specific, in American English, as \"you\". Use at most two figures, rounded, and only ones given. Then, only if it is natural, a brief offer or question; vary it, and often have none. "
+      + "say: with true, one or two short spoken sentences to the user, warm, plain and specific, in American English, as \"you\". Use at most two figures, rounded, and only ones given. Use everyday words that mean just what they say: no figures of speech, no wit at their expense. Say what you notice, and never what they should or might want to do; an offer of your own help, or a question, may follow only if it is natural, and often does not. A calendar with nothing on it is a free day as far as you know, not an empty one. "
       + "Never a diagnosis, a warning about their health, medical advice, a lecture, or a guess at why. Never say a thing causes another. Do not greet them or give their name, and do not mention facts, data, or a tracker. \"\" with false.\n"
       + "name: with true, the same in two to five words, as a heading: \"Short night, full day\". \"\" with false.",
     schema: { type: "object", properties: { think: { type: "string" }, worth: { type: "boolean" }, say: { type: "string" }, name: { type: "string" } }, required: ["think", "worth", "say", "name"] },
     alone: true, temperature: 0.4,
+    // Read over once before it is said: "you might want to get something out of the house before the couch wins" got past the first writing.
+    again: {
+      system: "You read over one remark that an assistant is about to say aloud to its user, beside the facts it was made from, and give it back right. Change nothing that is right already.\n"
+        + "say: the remark, in which every phrase is plain, ordinary spoken English that makes sense as it stands; an expression that is garbled, clever or a figure of speech is put simply, or left out. Everything in it is borne out by the facts. "
+        + "It notices, kindly, and does not tell them what to do, or suggest what they might want to do: leave that out. An offer of the assistant's own help, or a short question, may stay. One or two sentences, no new figures. \"\" if nothing worth saying is left.\n"
+        + "name: the heading, two to five plain words that fit it.",
+      schema: { type: "object", properties: { say: { type: "string" }, name: { type: "string" } }, required: ["say", "name"] },
+      said: (r, got, flat) => `The facts:\n${r.facts.slice(0, 30).map((f) => `- ${flat(f, 300)}`).join("\n")}\n\nThe remark: ${got.say}\nIts heading: ${got.name}`,
+    },
     said: (r, flat) => `It is ${flat(r.now, 60)}.\n\nThe facts:\n${(Array.isArray(r.facts) ? r.facts : []).slice(0, 30).map((f) => `- ${flat(f, 300)}`).join("\n")}\n\nSaid lately:\n${(Array.isArray(r.said) ? r.said : []).slice(0, 10).map((f) => `- ${flat(f, 300)}`).join("\n") || "- nothing"}`,
     out: (got, r, flat) => {
       const say = flat(got?.say, 320), name = flat(got?.name, 60).replace(/[.:]$/, "");
@@ -1864,7 +1873,12 @@ const NOTICE = {
 };
 async function notice(request) {
   const flat = (text, most) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, most);
-  const kind = NOTICE[request.op];
+  const kind = NOTICE[request.op], got = await noticed(kind, request, flat);
+  if (!kind.again || !got.say) return got;
+  const over = await noticed({ ...kind, ...kind.again, temperature: 0, said: (r) => kind.again.said(r, got, flat), out: (x, r) => kind.out({ ...x, worth: true }, r, flat) }, request, flat);
+  return over;
+}
+async function noticed(kind, request, flat) {
   const response = await fetch(`${cfg.ollama.url}/api/chat`, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(100_000),
     body: JSON.stringify({
@@ -3267,6 +3281,15 @@ const seeing = new Seeing({
     if (!response.ok) throw new Error(`Ollama answered ${response.status}`);
     return JSON.parse((await response.json()).message.content);
   },
+  word: async (line, asked, heard) => {
+    const response = await fetch(`${cfg.ollama.url}/api/chat`, {
+      // Not kept waiting for the nicer words: without them, it is said as it is.
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ model: cfg.ollama.model, stream: false, think: false, keep_alive: cfg.ollama.keepAlive, options: { temperature: 0.7, num_predict: 100 }, format: WORD,
+        messages: [{ role: "system", content: wordInstructions(cfg.name) }, { role: "user", content: `You last said: ${asked}\nThey said: ${heard}\nYou mean to say: ${line}` }] }),
+    });
+    return response.ok ? JSON.parse((await response.json()).message.content).say : null;
+  },
   find: async (name) => {
     const named = mcpTools.map((tool) => tool.function.name).filter((tool) => tool.endsWith("__talaris_find"));
     const tool = named.find((entry) => !/desktop/i.test(entry)) ?? named[0];
@@ -3279,7 +3302,7 @@ async function seenBy({ device, type, ears = false, says = [], ...event }) {
   watchedDevices.set(device, { ears, says, t: Date.now() });
   const remarks = says.includes("remarks");
   // Whose voice what is about to be said was in.
-  if (type === "voice") { voices.set(device, { name: event.name ?? null, sure: event.sure === true, taught: event.taught === true, t: Date.now() }); return {}; }
+  if (type === "voice") { voices.set(device, { name: event.name ?? null, sure: event.sure === true, taught: event.taught === true, t: Date.now() }); seeing.heard(device, event); return {}; }
   // Each minute, who it has in view: any of them this brain does not have (it was started again) it asks for.
   if (type === "here") {
     for (const id of [...seeing.room(device).keys()]) if (!(event.ids ?? []).includes(id)) seeing.left(device, { id });
@@ -3294,7 +3317,7 @@ async function seenBy({ device, type, ears = false, says = [], ...event }) {
     // Said already, here or by another device.
     if (key && mentioned.has(key)) return { said: true };
     // With anyone else there, only what may be said in company (that there is something at three, and not what).
-    const line = userAlone(device) ? tidy(event.text) : seeing.inView(device).names.includes(cfg.userName) ? tidy(event.company) : "";
+    const line = userAlone(device) ? tidy(event.text) : seeing.inView(device).me ? tidy(event.company) : "";
     if (!line || !says.includes("musings") || !ears || !quietHere() || Date.now() - spokeUp < Math.min(60_000, CHAT_APART / 3)) return {};
     if (key) mentioned.add(key);
     return unasked(line, event.asks === true, { key, secret: event.private === true });
@@ -3442,7 +3465,7 @@ async function guestTurn(text) {
   finishSpeaking();
 }
 
-const userAlone = (device) => { const { names, strangers } = seeing.inView(device); return !strangers && names.length === 1 && names[0] === cfg.userName; };
+const userAlone = (device) => { const { names, strangers, me } = seeing.inView(device); return me && !strangers && names.length === 1; };
 
 /** Whether it is time for a word with the user, there by themself a while with nothing going on. */
 function chatDue(device) {

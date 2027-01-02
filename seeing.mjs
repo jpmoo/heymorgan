@@ -38,13 +38,15 @@ export function faceStore(dir = join(MEMORY, "faces")) {
       return best;
     },
     /** A face learned, or more of one already kept: by their card where they have one, since two people may share a name. */
-    learn({ name, person = "" }, prints) {
-      const had = known.find((face) => (person && face.person ? face.person === person : slug(face.name) === slug(name) && !(person && face.person)));
+    learn({ name, person = "", me = false }, prints) {
+      const had = known.find((face) => (me && face.me) || (person && face.person ? face.person === person : slug(face.name) === slug(name) && !(person && face.person)));
       mkdirSync(dir, { recursive: true });
       const file = had?.file ?? `${slug(name) || "someone"}${known.some((face) => face.file === `${slug(name) || "someone"}.face`) ? `-${Date.now()}` : ""}.face`;
-      writeSealed(join(dir, file), JSON.stringify({ name, person: person || had?.person || "", t: had?.t ?? Date.now(), prints: [...(had?.prints ?? []), ...prints].slice(-MOST_PRINTS) }));
+      writeSealed(join(dir, file), JSON.stringify({ name: me && had?.person && !person ? had.name : name, person: person || had?.person || "", ...(me || had?.me ? { me: true } : {}), t: had?.t ?? Date.now(), prints: [...(had?.prints ?? []), ...prints].slice(-MOST_PRINTS) }));
       load();
     },
+    /** One kept already is the user's. */
+    own(face) { this.learn({ name: face.name, person: face.person, me: true }, []); },
     forget(name) {
       const gone = known.filter((face) => face.file === name || slug(face.name) === slug(name));
       for (const face of gone) rmSync(join(dir, face.file), { force: true });
@@ -79,7 +81,7 @@ const ANSWER = {
 const answerInstructions = [
   "An assistant that sees through a camera asked its user who someone in the room is. You are given what it asked and what was said back. Say what the answer is.",
   'name: it says who the person is, or which of those offered: "That\'s Lorraine", "my sister Ann", "the second one", "no, it\'s Ben". name: the name alone, as said, without "my sister"; of a choice offered, that one\'s name in full.',
-  'me: the person seen is the user who is speaking: "it\'s me", "that\'s me".',
+  'me: the person seen is the user who is speaking: "it\'s me", "that\'s me"; or, asked how they are as well, they say so ("Pretty good, just getting to work").',
   'yes or no: it only agrees, or only says it is not so, with no name in it.',
   'drop: they would rather not say, or do not know: "never mind", "nobody", "don\'t worry about it", "just the plumber", "I don\'t know".',
   'other: it is not an answer to that at all, but something else said to the assistant: "what\'s the weather?", "set a timer".',
@@ -90,11 +92,12 @@ const answerInstructions = [
  * What goes on in front of the cameras, and what Morgan says of it.
  *   read(system, user, schema)   the chat model, asked one narrow thing
  *   find(name)                   talaris_find, of people; "" with no Talaris
- *   user()                       the user's own name
+ *   word(line, asked, heard)     the chat model again: what is to be said, put as a friend would; null to say it as it is
+ *   user()                       the user's own name, which may be only their first
  */
 export class Seeing {
-  constructor({ store = faceStore(), read, find, user = () => "", now = () => Date.now() }) {
-    Object.assign(this, { store, read, find, user, now });
+  constructor({ store = faceStore(), read, find, word = null, user = () => "", now = () => Date.now() }) {
+    Object.assign(this, { store, read, find, word, user, now });
     this.rooms = new Map(); // device → Map(id → { name, person, prints, since })
     this.gone = new Map(); // who → when last seen
     this.asked = []; // prints of those asked about, so nobody is asked about twice
@@ -110,14 +113,22 @@ export class Seeing {
   /** Who is in view on a device: names, and how many are not known. */
   inView(device) {
     const all = [...this.room(device).values()];
-    return { names: all.filter((p) => p.name).map((p) => p.name), strangers: all.filter((p) => !p.name).length };
+    return { names: all.filter((p) => p.name).map((p) => p.name), strangers: all.filter((p) => !p.name).length, me: all.some((p) => p.me) };
+  }
+
+  /** The user's voice, plainly, where one known face is: with theirs not marked as such yet (kept before it was), and their first name on it, it is. */
+  heard(device, voice) {
+    const all = [...this.room(device).values()];
+    if (!voice?.sure || !this.isUser(voice.name) || all.length !== 1 || !all[0].name || this.store.known.some((face) => face.me) || slug(first(all[0].name)) !== slug(first(this.user()))) return;
+    const face = this.store.known.find((f) => (all[0].person ? f.person === all[0].person : f.name === all[0].name));
+    if (face) { this.store.own(face); all[0].me = true; }
   }
 
   /** Someone came into view. What it was: { who, away } (seconds since they were last seen, null for never), or { ask: line }, or {} for nothing to say. */
   arrived(device, { id, prints }, { mayAsk = true } = {}) {
     const { face, score } = this.store.whose(prints);
     const known = face && score >= KNOWN;
-    this.room(device).set(id, { name: known ? face.name : "", person: known ? face.person : "", prints, since: this.now() });
+    this.room(device).set(id, { name: known ? face.name : "", person: known ? face.person : "", me: Boolean(known && face.me), prints, since: this.now() });
     if (known) {
       // In view already, here or by another device: has not been away.
       for (const [name, room] of this.rooms) for (const [other, p] of room) if (p.name === face.name && p.person === face.person && !(name === device && other === id)) return { who: face.name, away: 0, score };
@@ -132,8 +143,8 @@ export class Seeing {
     const mine = this.user();
     // Somewhat like one she knows: asked by that name, and what is learned of it makes them surer next time.
     const guess = face && score > UNLIKE ? face : null;
-    const maybeUser = mine && (guess ? guess.name === mine : !this.store.known.length && this.room(device).size === 1);
-    const line = maybeUser ? `Is that you, ${first(mine)}?` : guess ? `Is that ${first(guess.name)}?` : "Who is that?";
+    const maybeUser = mine && (guess ? guess.me || guess.name === mine : !this.store.known.length && this.room(device).size === 1);
+    const line = maybeUser ? `Is that you, ${first(mine)}? I don't think I've seen your face before. How are you?` : guess ? `Is that ${first(guess.name)}?` : "Who is that?";
     this.wondering = { device, prints, stage: maybeUser ? "user" : guess ? "guess" : "who", line, choices: guess && !maybeUser ? [{ name: guess.name, id: guess.person }] : [], base: "", t: this.now() };
     return { ask: line, score };
   }
@@ -166,6 +177,17 @@ export class Seeing {
    *   threshold, `taught` false where no voice has been; or { typed: true }, which is the user's own hand
    */
   async answer(device, text, voice = null) {
+    const asked = this.wondering?.line ?? "", line = await this.reply(device, text, voice);
+    // A choice of names, and a name alone to say yes to, are said as they are.
+    if (!line || !this.word || this.wondering?.stage === "which") return line;
+    let said = "";
+    try { said = String(await this.word(line, asked, text) ?? "").replace(/\s+/g, " ").trim(); } catch { /* as it is, then */ }
+    // Put so, it still asks what it asked, and names who it named.
+    const names = [...this.store.known.map((f) => first(f.name)), first(this.user())].filter((name) => name && line.includes(name));
+    return said && said.length <= 220 && (!line.endsWith("?") || said.endsWith("?")) && names.every((name) => said.includes(name)) ? said : line;
+  }
+
+  async reply(device, text, voice) {
     const w = this.wondering;
     if (!w || w.device !== device || this.now() - w.t > 120_000) { this.wondering = null; return null; }
     // Asked for a sentence, to hear whose voice it is: anything said will do.
@@ -198,11 +220,19 @@ export class Seeing {
 
   /** Someone says they are the user: a face is the user's only if the voice saying so is too, and plainly. */
   async claimed(w, name, voice) {
-    if (voice?.typed || (voice?.sure && this.isUser(voice.name))) return this.who(w, name);
+    if (voice?.typed || (voice?.sure && this.isUser(voice.name))) return this.mine(w, name);
     if (!voice?.taught) { this.wondering = null; return "I don't know your voice yet, so I can't be sure it's you. Teach it to me in Settings, and then I can learn your face."; }
     const tries = (w.tries ?? 0) + 1;
     if (tries > 2) { this.unsaid(); return "I'm sorry, I can't be sure from your voice. We can try again another time."; }
-    return this.again(w, tries === 1 ? "I want to be sure it's you. Would you say a sentence or two, so I can hear your voice?" : "I couldn't quite tell. One more, a little longer?", { stage: "voice", base: name, choices: [], tries });
+    return this.again(w, tries === 1 ? "I thought so, but that was too short for me to be sure of your voice. What are you up to?" : "I still can't quite tell. Tell me a little more?", { stage: "voice", base: name, choices: [], tries });
+  }
+
+  /** The user's own face: whose voice it is has settled it, so which card of theirs is never asked. */
+  async mine(w, name) {
+    let cards = [];
+    try { cards = namedIn(await this.find(name), name); } catch { /* by the name alone, then */ }
+    if (this.wondering !== w) return null;
+    return this.learn(w, { ...(cards.length === 1 ? cards[0] : { name, id: "" }), me: true });
   }
 
   /** Who a voice not known says they are: known by that from now on, and nobody in Talaris spoken of to them, nor anything added to a face known already. */
@@ -232,22 +262,30 @@ export class Seeing {
     if (this.wondering !== w && this.wondering?.prints !== w.prints) return null;
     if (!cards.length) return this.learn(w, { name, id: "" });
     if (cards.length === 1) {
-      // Said in full, or the user's own, there is nothing to ask.
-      if (slug(cards[0].name) === slug(name) || name === this.user()) return this.learn(w, cards[0]);
+      // Said in full, there is nothing to ask.
+      if (slug(cards[0].name) === slug(name)) return this.learn(w, cards[0]);
       return this.again(w, `${cards[0].name}?`, { stage: "which", choices: cards, base: name });
     }
     if (cards.length <= 3) return this.again(w, `${either(cards.map((c) => c.name))}?`, { stage: "which", choices: cards, base: name });
     return this.again(w, `I know of ${cards.length} people called ${first(name)}. What's the last name?`, { stage: "last", choices: [], base: name });
   }
 
-  learn(w, { name, id }) {
+  learn(w, { name, id, me = false }) {
     this.wondering = null;
-    this.store.learn({ name, person: id }, w.prints);
-    for (const person of this.room(w.device).values()) if (person.prints === w.prints) Object.assign(person, { name, person: id });
-    if (name === this.user() || (slug(first(name)) === slug(first(this.user())) && w.stage === "user")) return `Hello, ${first(name)}. I'll know you now.`;
+    this.store.learn({ name, person: id, me }, w.prints);
+    for (const person of this.room(w.device).values()) if (person.prints === w.prints) Object.assign(person, { name, person: id, me });
+    if (me) return `There you are, ${first(this.user())}. I'll know your face now.`;
     return id ? `Got it. I'll know ${first(name)} next time.` : `Got it. I'll know ${first(name)} next time. There's no card for that name in Talaris.`;
   }
 }
+
+/** What she has to say of a face, put as a friend would. */
+export const WORD = { type: "object", properties: { say: { type: "string" } }, required: ["say"] };
+export const wordInstructions = (name) => [
+  `You are ${name}, a voice assistant, in the middle of a few words with someone in the room about whose face you see. You are given what you last said, what they said back, and what you mean to say now. Say it as a warm, easygoing friend would, as a natural reply to what they said.`,
+  "Keep its meaning exactly: everything it says or asks, and nothing added but a few words in answer to what they told you, if they told you something. Keep any name in it. If it is a question, end with that question; if not, do not ask one.",
+  "One or two short spoken sentences, at most twenty-five words. No thanks for confirming, nothing that sounds like a form, a system or a security check.",
+].join("\n");
 
 /** Said to someone known as they come in. */
 export function greeting(name, now = new Date(), pick = Math.random()) {

@@ -55,7 +55,7 @@ const ollama = createServer((request, response) => {
     if (system.includes("asked its user who")) { const said = user.split("Said back: ")[1]; content = JSON.stringify({ kind: "name", name: said.replace(/^That's |\.$/g, "") }); }
     else if (r.format?.properties?.remark) { asked.push({ user, pictures: r.messages.at(-1).images.length }); content = JSON.stringify({ sees: "a box", worth, remark: "That's a big box." }); }
     else if (/whose voice you do not know/.test(r.messages?.[0]?.content ?? "")) { guests.push(r); content = "That's only for Jeff, I'm afraid."; }
-    else if (r.format?.properties?.say) { chats.push(user); chatPictures.push(r.messages.at(-1).images?.length ?? 0); chatTimes.push(Date.now()); content = JSON.stringify({ say: "What's the first thing you ever roasted?" }); }
+    else if (r.format?.properties?.shows) { chats.push(user); chatPictures.push(r.messages.at(-1).images?.length ?? 0); chatTimes.push(Date.now()); content = JSON.stringify({ say: "What's the first thing you ever roasted?" }); }
     else if (r.format) content = "{}";
     response.end(JSON.stringify({ message: { role: "assistant", content }, embeddings: [[1, 0]], done: true }) + "\n");
   });
@@ -113,16 +113,16 @@ try {
   await sleep(700);
   check("nobody asked after while she cannot listen", !said().length, said().at(-1));
   await command("mute off");
-  check("the first face is asked after as the user", await until(() => said().at(-1) === "Is that you, Jeff?"), said().at(-1));
+  check("the first face is asked after as the user", await until(() => /^Is that you, Jeff\?/.test(said().at(-1))), said().at(-1));
   check("and then she listens", await until(() => told.some((e) => e.type === "state" && e.state === "listening"), 9000));
   // Whose voice it is, as the device tells it before what was said.
   const voice = (name, sure = true) => command(`seen ${JSON.stringify({ type: "voice", device: hostname(), ears: true, says: [], name, sure, taught: true })}`);
   await voice(null, false);
   await command("say Yes.");
-  check("not in the user's voice, not believed", await until(() => /sure it's you/.test(said().at(-1))), said().at(-1));
+  check("not in the user's voice, not believed", await until(() => /sure of your voice/.test(said().at(-1))), said().at(-1));
   await voice("Jeff");
   await command("say It is me, Jeff, and I am sitting here at my desk.");
-  check("known", await until(() => said().at(-1) === "Hello, Jeff. I'll know you now."), said().at(-1));
+  check("known", await until(() => said().at(-1) === "There you are, Jeff. I'll know your face now."), said().at(-1));
   await idle();
 
   // A change in the room, with the user there alone: one remark, and not another soon after.
