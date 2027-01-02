@@ -30,6 +30,7 @@ import { createProjects } from "./projects.mjs";
 import { checkDone, sortTurn } from "./sort.mjs";
 import { calculate } from "./calc.mjs";
 import * as weather from "./weather.mjs";
+import { BRIEFING, NEWS_TOLD, dayTasks } from "./briefing.mjs";
 import { createAccess } from "./access.mjs";
 import { closest, deviceStore, voiceStore } from "./speaker.mjs";
 import { SPEECH_DEFAULTS, createSpeech, hasKokoro, remoteSpeech } from "./speech.mjs";
@@ -3204,6 +3205,31 @@ if (BRAIN) meetings = new Meetings({ dir: transcript.dir, embed: (text) => trans
 let history = []; // user, assistant and tool messages, without the system prompt
 const INCOGNITO_FILE = join(transcript.dir, "incognito"); // that it is on, and nothing else
 if (BRAIN) incognito = existsSync(INCOGNITO_FILE);
+// ---------------------------------------------------------------- the news, and the day's briefing
+//
+// Both are the user's own Talaris's to tell: the news as its News page has it, their calendar, their tasks. Read here
+// and put in front of the model before it answers, as a forecast is.
+
+/** Talaris's news tool, by its full name; the brain's own Talaris before a device's. Null with none that has it. */
+function newsTool() {
+  const named = mcpTools.map((tool) => tool.function.name).filter((name) => name.endsWith("__talaris_news"));
+  return named.find((name) => !/desktop/i.test(name)) ?? named[0] ?? null;
+}
+
+/** What a briefing is made of, all read at once, each as `did` takes it: what one of them fails to give, the others still do. */
+async function dayParts(text) {
+  const server = newsTool().split("__")[0], has = (tool) => mcpTools.some((entry) => entry.function.name === `${server}__${tool}`);
+  const read = async (tool, args) => {
+    const name = `${server}__${tool}`;
+    return [name, args, has(tool) ? await mcpTool(name, args) : "This could not be read: its tool is switched off. Say that it could not be read."];
+  };
+  emit({ type: "tool", name: "weather", args: {} });
+  const [forecast, calendar, today, available, news] = await Promise.all([
+    weatherTool({}, text), read("calendar_events", {}), read("talaris_tasks", { when: "today" }), read("talaris_tasks", { when: "available" }), read("talaris_news", {}),
+  ]);
+  return [["weather", {}, forecast], calendar, ["talaris_tasks", {}, dayTasks(today[2], available[2], isoDay(Date.now()))], news];
+}
+
 // ---------------------------------------------------------------- the weather
 //
 // Where it is for: the place the user named; else where the device that was
@@ -3806,6 +3832,12 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     sorted = await sortTurn({ ...cfg.ollama, name: cfg.name }, text, earlierTalk);
   }
+  // The day's briefing and the news are read from Talaris (newsTool), not asked of the Oracle; with no Talaris here that
+  // has them, they are sorted as anything else is. Nothing else this turn is then to be looked up, or asked elsewhere.
+  if (sorted?.briefing || sorted?.news) {
+    sorted = newsTool() ? { ...sorted, lookup: false, weather: false, where: false, sum: false, earlier: false, files: false, inView: false, place: "",
+      about: sorted.more ? "current" : "yours" } : { ...sorted, briefing: false, news: false };
+  }
   const unsorted = !bare && !sorted;
   if (unsorted) console.error("sort: the turn could not be sorted; it is treated as one that may change something");
   sorted ??= { follows: false, about: null, lookup: false, sum: false, oracle: false, change: unsorted, reminder: false, keep: false, look: false, earlier: false, files: false };
@@ -3854,7 +3886,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     // how it came out, with the exchange or two that bear on this. A single
     // exchange on its own ("yes, do that") often says nothing.
     // About how things stand now: the weather and where the user is too, however they were sorted (sort.mjs).
-    const timely = sorted.lookup || sorted.about === "current" || sorted.weather === true || sorted.where === true;
+    const timely = sorted.lookup || sorted.briefing || sorted.news || sorted.about === "current" || sorted.weather === true || sorted.where === true;
     const threads = timely ? [] : (await transcript.searchThreads({ query: text, to: began, limit: 2 })).filter((hit) => hit.score >= cfg.threadScore);
     if (process.env.HEYMORGAN_DEBUG) console.error("threads", threads.map((hit) => `${hit.score.toFixed(2)} ${hit.thread.title}`));
     remembered = threads;
@@ -3904,7 +3936,8 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     wasWeather = weathery;
     let forecastRead = false;
     // Something recent or current is likewise not to be answered from what the model happens to believe.
-    const current = sorted.about === "current" && !lookup && !weathery;
+    // (Of the news, known once it is read, below.)
+    let current = sorted.about === "current" && !lookup && !weathery;
     let worked = false;
     let corrected = false;
     let lookupTries = 0; // times sent back for answering a lookup without looking
@@ -3941,6 +3974,33 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
       called = true;
       fresh = true;
     }
+    // The day's briefing (sort.mjs, briefing): all of it fetched here, before the model answers.
+    if (sorted.briefing) {
+      const parts = await dayParts(text);
+      if (mine !== turn) return;
+      for (const [name, args, result] of parts) did(name, args, result);
+      fresh = true;
+      called = true;
+      searched = true;
+      // It holds the user's day: of what is asked after it, Claude is sent the question alone.
+      privateTurns = true;
+      seen += BRIEFING;
+    }
+    // The news, asked: read here too. Asked to go deeper into a story, the Oracle is sent for the rest, told which.
+    let storyMeant = "";
+    if (sorted.news) {
+      const args = sorted.story ? { about: sorted.story } : {};
+      const got = await mcpTool(newsTool(), args);
+      if (mine !== turn) return;
+      did(newsTool(), args, got);
+      fresh = true;
+      searched = true;
+      const first = /^- (?:BREAKING: )?(.+?)(?: — | \()/m.exec(got)?.[1];
+      // Nothing of it in the feeds: it may still be news, and is looked up as it was before.
+      if (sorted.story && !first) sorted.about = "current";
+      if (sorted.about === "current") storyMeant = [sorted.story, first].filter(Boolean).join(": ");
+      else { called = true; seen += NEWS_TOLD; }
+    }
     // Where the user is, needed (sort.mjs, where_user_is): what their device says, read before the model answers —
     // left to call location itself, it answered from memory. Reading it closes the Oracle (locationTool).
     if (sorted.where) {
@@ -3954,6 +4014,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
     // the Oracle here. Told to consult it, the model as often wrote "the
     // Oracle says" and made the rest up.
     // Other facts about the world go to it too, unless the router is switched off.
+    current ||= sorted.news && sorted.about === "current";
     const kind = current || sorted.oracle ? "current"
       : cfg.router && sorted.about === "world" && !lookup && !sums && !guarded && !files.length ? "world" : null;
     if ((kind === "current" || kind === "world") && incognito) {
@@ -3972,7 +4033,7 @@ async function ask(text, { typed = false, files = [], attached: given = [] } = {
         // Looked up, which takes long enough to say so.
         enqueue(cfg.consultLine);
         emit({ type: "consult", question: text });
-        answer = await consultOracle(text);
+        answer = await consultOracle(storyMeant ? `${text}\n\n(The news story meant: ${storyMeant})` : text);
       }
       if (mine !== turn) return;
       emit({ type: "oracle", text: answer });

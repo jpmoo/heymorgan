@@ -2257,5 +2257,189 @@
   "want": {
    "where": false
   }
+ },
+ {
+  "say": "Give me my daily briefing.",
+  "want": {
+   "briefing": true,
+   "news": false
+  }
+ },
+ {
+  "say": "Brief me",
+  "want": {
+   "briefing": true,
+   "news": false
+  }
+ },
+ {
+  "say": "Good morning, catch me up.",
+  "want": {
+   "briefing": true,
+   "news": false
+  }
+ },
+ {
+  "say": "What's in the news?",
+  "want": {
+   "briefing": false,
+   "news": true,
+   "story": "",
+   "more": false
+  }
+ },
+ {
+  "say": "Any headlines?",
+  "want": {
+   "briefing": false,
+   "news": true,
+   "story": ""
+  }
+ },
+ {
+  "say": "Brief me on the news",
+  "want": {
+   "briefing": false,
+   "news": true
+  }
+ },
+ {
+  "say": "What's happening in Gaza?",
+  "want": {
+   "briefing": false,
+   "news": true
+  }
+ },
+ {
+  "say": "Anything new on the story I'm tracking?",
+  "want": {
+   "briefing": false,
+   "news": true
+  }
+ },
+ {
+  "say": "What's on my calendar today?",
+  "want": {
+   "briefing": false,
+   "news": false,
+   "lookup": true
+  }
+ },
+ {
+  "say": "What tasks are due today?",
+  "want": {
+   "briefing": false,
+   "news": false,
+   "lookup": true
+  }
+ },
+ {
+  "say": "What's the weather today?",
+  "want": {
+   "briefing": false,
+   "news": false,
+   "weather": true
+  }
+ },
+ {
+  "say": "Help me write a briefing for the board",
+  "want": {
+   "briefing": false,
+   "news": false
+  }
+ },
+ {
+  "say": "Tell me a story",
+  "want": {
+   "briefing": false,
+   "news": false
+  }
+ },
+ {
+  "say": "What happened at my last meeting with Robert?",
+  "want": {
+   "briefing": false,
+   "news": false
+  }
+ },
+ {
+  "say": "Tell me more about the second one",
+  "after": [
+   {
+    "role": "user",
+    "content": "What's in the news?"
+   },
+   {
+    "role": "assistant",
+    "content": ""
+   },
+   {
+    "role": "tool",
+    "tool_name": "talaris__talaris_news",
+    "content": "- Iran fires missiles\n- Avalanches kill 72 in Kashmir"
+   },
+   {
+    "role": "assistant",
+    "content": "Iran fired missiles across the region after new strikes. In Kashmir, avalanches have killed at least 72 people. Britain passed a law to end smoking for a generation."
+   }
+  ],
+  "want": {
+   "briefing": false,
+   "news": true,
+   "more": true
+  }
+ },
+ {
+  "say": "Why did Britain do that?",
+  "after": [
+   {
+    "role": "user",
+    "content": "What's in the news?"
+   },
+   {
+    "role": "assistant",
+    "content": ""
+   },
+   {
+    "role": "tool",
+    "tool_name": "talaris__talaris_news",
+    "content": "- Iran fires missiles\n- Avalanches kill 72 in Kashmir"
+   },
+   {
+    "role": "assistant",
+    "content": "Iran fired missiles across the region after new strikes. In Kashmir, avalanches have killed at least 72 people. Britain passed a law to end smoking for a generation."
+   }
+  ],
+  "want": {
+   "briefing": false,
+   "news": true,
+   "more": true
+  }
+ },
+ {
+  "say": "Thanks",
+  "after": [
+   {
+    "role": "user",
+    "content": "What's in the news?"
+   },
+   {
+    "role": "assistant",
+    "content": ""
+   },
+   {
+    "role": "tool",
+    "tool_name": "talaris__talaris_news",
+    "content": "- Iran fires missiles\n- Avalanches kill 72 in Kashmir"
+   },
+   {
+    "role": "assistant",
+    "content": "Iran fired missiles across the region after new strikes. In Kashmir, avalanches have killed at least 72 people. Britain passed a law to end smoking for a generation."
+   }
+  ],
+  "want": {
+   "briefing": false,
+   "news": false
+  }
  }
 ]

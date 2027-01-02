@@ -147,6 +147,56 @@ async function sortPlace({ url, model, keepAlive, name }, text, before) {
   }
 }
 
+// Whether the message asks for the day's briefing, or for the news, and which story: asked apart, as the place is, and
+// only of a message with a word of it in, or that may follow one that was, since most are about neither.
+const NEWS_WORDS = /\b(brief\w*|news\w*|headlines?|stor(y|ies)|articles?|happen(ing|ed|s)?|going on|catch me up|up to (date|speed)|world|rundown|run ?down|my (day|morning)|today|the day|tracking|tracked)\b/i;
+const NEWS_SCHEMA = { type: "object", properties: { briefing: { type: "boolean" }, news: { type: "boolean" }, story: { type: "string" }, more: { type: "boolean" } }, required: ["briefing", "news", "story", "more"] };
+const newsInstructions = (name) => [
+  `Four questions about the user's latest message to ${name}, a voice assistant. Do not answer the message.`,
+  "",
+  "briefing: does the user ask for a briefing or rundown of their day as a whole: \"brief me\", \"give me my daily briefing\",",
+  "\"what does my day look like, and the news?\", \"catch me up\"? False when they ask for one part alone (their calendar,",
+  "their tasks, the weather, or the news: \"what's on today?\", \"brief me on the news\"), and false for a briefing on some",
+  "subject, meeting, person or document, or for help to write one.",
+  "",
+  "news: does the user ask for the news: what is happening in the world, the headlines, the stories they track, or what is new",
+  "on a public event or in a news story? False for news of their own life, work or people, for a question of fact that no news is asked",
+  "about, and for how news works or who reads it. False when briefing is true.",
+  "",
+  "story: when news is true and one story or subject is meant, a few plain words that name it, as its headline would",
+  "(\"Kashmir avalanche\", \"Canada tariffs\"). A message that follows (\"tell me more about the second one\", \"what about the",
+  "avalanche?\") takes its words from what was said just before. Empty when they ask for the news at large, or news is false.",
+  "",
+  "more: when story is not empty, does the user want to go deeper than a headline and a sentence: \"tell me more\", why, how,",
+  "who, what it means, what led to it? False for whether there is anything new, and when story is empty.",
+].join("\n");
+
+async function sortNews({ url, model, keepAlive, name }, text, before, told) {
+  const none = { briefing: false, news: false, story: "", more: false };
+  if (!NEWS_WORDS.test(text) && !told) return none;
+  try {
+    const answer = await fetch(`${url}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(20_000),
+      body: JSON.stringify({
+        model, stream: false, think: false, keep_alive: keepAlive, options: { temperature: 0 }, format: NEWS_SCHEMA,
+        messages: [
+          { role: "system", content: newsInstructions(name) },
+          { role: "user", content: `${before ? `Said just before:\n${before}\n\n` : ""}The message:\n${text}` },
+        ],
+      }),
+    });
+    const got = JSON.parse((await answer.json()).message?.content ?? "{}");
+    const briefing = got.briefing === true, news = got.news === true && !briefing;
+    const story = news ? String(got.story ?? "").trim().slice(0, 120) : "";
+    return { briefing, news, story, more: Boolean(story) && got.more === true };
+  } catch (error) {
+    console.error(`sort (news): ${error.message}`);
+    return none;
+  }
+}
+
 // Whether what was looked up just before already holds the answer: a question about the user's records is answered from
 // a lookup, but not every one needs a new one. "Which of those tasks go with those events?", straight after both were
 // looked up, was sent back for not looking, twice, and a good answer was replaced with "I couldn't look that up";
@@ -268,6 +318,12 @@ export async function sortTurn({ url, model, keepAlive, name }, text, earlier = 
     .map((message) => (message.role === "user" ? `User: ${message.content.slice(0, 500)}` : `${name}: ${gist(message.content)}`)).join("\n");
   // The weather and the user's place, asked at the same time, apart (sortPlace).
   const place = sortPlace({ url, model, keepAlive, name }, text, before);
+  // And the day's briefing or the news (sortNews). What was told of the news is given longer than a reply's gist: "the
+  // second one" may be well down it.
+  const last = earlier.findLastIndex((message) => message.role === "user");
+  const told = last >= 0 && earlier.slice(last).some((message) => message.role === "tool" && /__talaris_news$/.test(message.tool_name ?? ""));
+  const news = sortNews({ url, model, keepAlive, name }, text, told ? earlier.slice(last).filter((message) => message.role !== "tool" && message.content)
+    .map((message) => `${message.role === "user" ? "User" : name}: ${message.content.slice(0, 2500)}`).join("\n") : before, told);
   // And whether what was just looked up already answers it (sortInView), at the same time too.
   const inView = sortInView({ url, model, keepAlive, name }, text, before, lookedUp(earlier));
   try {
@@ -293,6 +349,7 @@ export async function sortTurn({ url, model, keepAlive, name }, text, earlier = 
       oracle: calls.has("oracle"), change: calls.has("asks_for_change"), reminder: calls.has("reminder_or_timer"),
       keep: calls.has("asks_to_keep"), look: calls.has("needs_seeing"), earlier: calls.has("earlier_talk"), files: calls.has("computer_files"),
       ...(await place),
+      ...(await news),
       inView: await inView,
     };
     // The weather, any day, is current: what a forecast says now, not a settled fact of the world.

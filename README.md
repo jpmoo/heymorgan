@@ -85,6 +85,7 @@ A few things are true whichever setup you pick:
 | `access.mjs` | The brain's device keys: issued one per device, shown once, kept as hashes. |
 | `sort.mjs` | What kind of turn this is (about you, the world, or now; whether it needs a tool, a sum, a reminder or the Oracle), decided before the model answers. |
 | `calc.mjs` | Arithmetic, done exactly rather than by the model. |
+| `briefing.mjs` | How the day's briefing (weather, calendar, tasks, news) and the news are to be told, from Talaris's own tools. |
 | `weather.mjs` | The weather from Open-Meteo (no key): for a place named, where the asking device is, or `home`. |
 | `reminders.mjs` | Timers and reminders: working out when they are due. |
 | `speaker.mjs` | Taught voiceprints: the set every device shares, and a device's own. |

@@ -6,6 +6,7 @@
 //
 //   node tests/sort.mjs            all of them
 //   node tests/sort.mjs -v         with what each was sorted as
+//   SORT_PART=2/3 node tests/sort.mjs          one part of three, to run the parts at once
 //   SORT_MODEL=mistral node tests/sort.mjs      another model, to see whether it sorts as well
 import { readFileSync } from "node:fs";
 import { loadConfig, BASICS } from "../lib.mjs";
@@ -19,7 +20,8 @@ const config = loadConfig();
 const own = existsSync(`${CONFIG_HOME}/config.json`) ? JSON.parse(read(`${CONFIG_HOME}/config.json`, "utf8")) : {};
 const ollama = { ...BASICS.ollama, ...own.ollama, ...config.ollama };
 const name = config.name ?? BASICS.name;
-const cases = JSON.parse(readFileSync(new URL("sorting.json", import.meta.url), "utf8"));
+const [part, parts] = (process.env.SORT_PART ?? "1/1").split("/").map(Number);
+const cases = JSON.parse(readFileSync(new URL("sorting.json", import.meta.url), "utf8")).filter((_, at) => at % parts === part - 1);
 const verbose = process.argv.includes("-v");
 // Where the answer comes from, which is what matters: a schoolbook fact sent
 // to the Oracle costs a few seconds; a fact about the world kept back costs a wrong answer.
