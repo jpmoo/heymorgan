@@ -23,9 +23,11 @@ people look away.
 from __future__ import annotations
 
 import base64
+import ctypes
 import glob
 import json
 import os
+import select
 import subprocess
 import sys
 import threading
@@ -175,6 +177,13 @@ def others(camera: str, mine: set[int]) -> bool:
     return False
 
 
+def opens(camera: str) -> int:
+    """Told by the kernel of each opening of the camera (inotify), for it to be let go of at once; -1 where it cannot be."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    return fd if fd >= 0 and libc.inotify_add_watch(fd, os.fsencode(camera), 0x20) >= 0 else -1  # IN_OPEN
+
+
 def main() -> int:
     camera = sys.argv[1]
     live = camera.startswith("/dev/")
@@ -184,7 +193,7 @@ def main() -> int:
     watcher = Watcher(found, jpeg)
     wanted = threading.Event()
     child: subprocess.Popen | None = None
-    busy = threading.Event()
+    busy, resting, opening = threading.Event(), threading.Event(), threading.Event()
 
     def say(event: dict) -> None:
         print(json.dumps(event), flush=True)
@@ -199,8 +208,18 @@ def main() -> int:
         os._exit(0)
 
     def yielding() -> None:
+        # Another program asking for it gets it: only one can have the camera, and one refused may not ask twice. So it
+        # is let go of as soon as it is opened, and who did is looked at after; taken up again once nobody has it.
+        fd, free_at = opens(camera), 0.0
         while True:
-            time.sleep(3)
+            asked = bool(select.select([fd], [], [], 3)[0]) if fd >= 0 else time.sleep(3)
+            if asked:
+                os.read(fd, 65536)
+                # Its own opening, as it starts.
+                if child and not opening.is_set():
+                    child.kill()
+                    resting.set()
+                    free_at = time.monotonic() + 5
             taken = others(camera, {os.getpid(), child.pid if child else 0})
             if taken and not busy.is_set():
                 busy.set()
@@ -208,6 +227,8 @@ def main() -> int:
                     child.kill()
             elif not taken and busy.is_set():
                 busy.clear()
+            if not taken and time.monotonic() >= free_at:
+                resting.clear()
 
     threading.Thread(target=hear, daemon=True).start()
     if live:
@@ -221,10 +242,15 @@ def main() -> int:
                 say({"type": "busy", "on": True})
             time.sleep(1)
             continue
+        if resting.is_set():
+            time.sleep(0.2)
+            continue
         if told:
             told = False
             say({"type": "busy", "on": False})
-        source = ["-f", "v4l2", "-i", camera] if live else ["-i", camera]
+        opening.set()
+        # By the clock here: the relay's own jumps as it starts, which ffmpeg filled with the first, black picture over and over.
+        source = ["-f", "v4l2", "-use_wallclock_as_timestamps", "1", "-i", camera] if live else ["-i", camera]
         child = subprocess.Popen(["ffmpeg", "-loglevel", "error", *source, "-an", "-vf",
                                   f"fps={RATE},scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2",
                                   "-pix_fmt", "bgr24", "-f", "rawvideo", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -233,6 +259,7 @@ def main() -> int:
             raw = child.stdout.read(W * H * 3)
             if len(raw) < W * H * 3:
                 break
+            opening.clear()
             n += 1
             # The first are dark while the camera settles.
             if live and n <= 2 * RATE:
@@ -252,7 +279,7 @@ def main() -> int:
         child = None
         if not live:
             return 0
-        if not busy.is_set():
+        if not busy.is_set() and not resting.is_set():
             failures = 0 if n > 20 else failures + 1
             if failures >= 5:
                 print("the camera gives no picture", file=sys.stderr)
