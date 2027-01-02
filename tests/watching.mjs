@@ -194,6 +194,9 @@ try {
   check("incognito, nobody is asked about", said().length === before, said().at(-1));
   const gone = (await admin("faces.list")).faces.find((f) => f.person === "e_1");
   await command("incognito off");
+  const own = (await admin("faces.list")).faces.find((f) => f.me);
+  const said1 = (await admin("faces.mine", { id: gone.id })).faces.filter((f) => f.me).map((f) => f.id), said2 = (await admin("faces.mine", { id: own.id })).faces.filter((f) => f.me).map((f) => f.id);
+  check("which face is the user's, said by hand", said1.join() === gone.id && said2.join() === own.id, JSON.stringify([said1, said2]));
   check("a face forgotten", (await admin("faces.forget", { id: gone.id })).faces.length === 1);
 
   // A musing, what is coming up, and a word now and then: only to the user, seen to be there. Noon, wherever this is run.

@@ -124,6 +124,7 @@ export function createAdmin(d) {
     "client.watch.install": () => { d.client.installFaces(); return { watching: d.client.get().watching }; },
     // The faces known, on the brain: a name, the card in Talaris it is tied to, when learned. No picture is kept.
     "faces.list": () => ({ faces: d.faces.list() }),
+    "faces.mine": ({ id }) => { if (!d.faces.mine(id)) throw new Error("no such face"); return { faces: d.faces.list() }; },
     "faces.forget": ({ id }) => { d.faces.forget(id); return { faces: d.faces.list() }; },
 
     // ------------------------------------------------------------ devices (on a brain)

@@ -173,5 +173,17 @@ assert.equal(s.store.known.length, 1);
   o.heard("laptop", ME);
   assert.ok(o.inView("laptop").me && o.store.known.length === 1 && o.store.known[0].me && o.store.known[0].prints.length === seen(jeff).length);
 }
+// Or said by hand, in Settings: that face, in view at once, and no other; and its samples are kept.
+{
+  const h = new Seeing({ store: faceStore(join(dir, "faces-by-hand")), read: async () => null, find: async () => "", user: () => "Jeff", now: () => clock });
+  h.store.learn({ name: "Jeff Moore", person: "e_9" }, seen(jeff));
+  h.store.learn({ name: "Ben" }, seen(ben));
+  const id = (name) => h.store.known.find((f) => f.name === name).file;
+  h.arrived("laptop", { id: 1, prints: seen(jeff) });
+  assert.ok(!h.ownFace("nobody.face") && !h.inView("laptop").me);
+  assert.ok(h.ownFace(id("Ben")) && !h.inView("laptop").me);
+  assert.ok(h.ownFace(id("Jeff Moore")) && h.inView("laptop").me);
+  assert.deepEqual(h.store.known.map((f) => [f.name, f.person, Boolean(f.me), f.prints.length]), [["Ben", "", false, seen(ben).length], ["Jeff Moore", "e_9", true, seen(jeff).length]]);
+}
 assert.match(greeting("Jeff Moore", nineAm(), 0.5), /^Good morning, Jeff\.$/);
 console.log("ok   whose face it is, and who is that");

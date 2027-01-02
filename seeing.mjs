@@ -46,7 +46,14 @@ export function faceStore(dir = join(MEMORY, "faces")) {
       load();
     },
     /** One kept already is the user's. */
-    own(face) { this.learn({ name: face.name, person: face.person, me: true }, []); },
+    own(face) {
+      // One face at most is theirs: said of another by hand, it is that one.
+      for (const one of known.filter((f) => f.file === face.file || f.me)) {
+        const { file, me, ...kept } = one;
+        writeSealed(join(dir, file), JSON.stringify({ ...kept, ...(file === face.file ? { me: true } : {}) }));
+      }
+      load();
+    },
     forget(name) {
       const gone = known.filter((face) => face.file === name || slug(face.name) === slug(name));
       for (const face of gone) rmSync(join(dir, face.file), { force: true });
@@ -122,6 +129,15 @@ export class Seeing {
     if (!voice?.sure || !this.isUser(voice.name) || all.length !== 1 || !all[0].name || this.store.known.some((face) => face.me) || slug(first(all[0].name)) !== slug(first(this.user()))) return;
     const face = this.store.known.find((f) => (all[0].person ? f.person === all[0].person : f.name === all[0].name));
     if (face) { this.store.own(face); all[0].me = true; }
+  }
+
+  /** The user says which face is theirs (Settings), by its file; known of whoever is in view at once. */
+  ownFace(id) {
+    const face = this.store.known.find((f) => f.file === id);
+    if (!face) return false;
+    this.store.own(face);
+    for (const room of this.rooms.values()) for (const p of room.values()) p.me = Boolean(p.name) && p.name === face.name && p.person === (face.person ?? "");
+    return true;
   }
 
   /** Someone came into view. What it was: { who, away } (seconds since they were last seen, null for never), or { ask: line }, or {} for nothing to say. */

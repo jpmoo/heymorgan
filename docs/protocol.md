@@ -470,7 +470,8 @@ had. On a client the server's setting is the one that counts.
 | `client.listen` | `on?`, `below?`, `plugged?` | `listening`, as above. `below`: stop at this battery percentage or under, 0 never; `plugged`: listen only when plugged in. This device's own, taken up at once (1.30) |
 | `client.watch` | `on?`, `plugged?`, `remarks?`, `musings?`, `chat?` | `watching`. This device's own; off until turned on (1.32) |
 | `client.watch.install` | | Starts the download of what knowing faces needs, 66 MB, and answers at once (1.32) |
-| `faces.list` | | `faces`: `[{ id, name, person }]`, `person` a card in Talaris (1.32) |
+| `faces.list` | | `faces`: `[{ id, name, person, me }]`, `person` a card in Talaris, `me` the user's own (1.32) |
+| `faces.mine` | `id` | `faces`, with this one the user's own, and no other (1.32) |
 | `faces.forget` | `id` | `faces`, without it. For every device (1.32) |
 | `client.set` | `here: true`, or `server`, `key`; and `device` | `restart: true` |
 

@@ -6322,6 +6322,7 @@ const admin = createAdmin({
   faces: {
     list: () => seeing.store.known.map(({ file, name, person, me, t, prints }) => ({ id: file, name, person, t, samples: prints.length, me: me === true })),
     forget: (id) => seeing.store.forget(String(id ?? "")),
+    mine: (id) => seeing.ownFace(String(id ?? "")),
   },
   hold: {
     get: () => ({ held: heldForDemo(), until: heldForDemo() ? new Date(memoryHeldUntil).toISOString() : null }),
