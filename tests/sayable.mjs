@@ -19,8 +19,12 @@ const cases = [
   ["A 4x4 and a 2 x 6, and a 1920×1080 screen.", "A 4 by 4 and a 2 by 6, and a 1920 by 1080 screen."],
   ["Call 555-1234 or 1-800-555-0199.", "Call 555-1234 or 1-800-555-0199."],
   ["COVID-19, 0x1F, and 2x faster.", "COVID-19, 0x1F, and 2x faster."],
+  // Centuries and decades.
+  ["In the 1800s, and the mid-1900s.", "In the eighteen hundreds, and the mid-nineteen hundreds."],
+  ["The 1980s, the 2010's, the ’90s and the 2000s.", "The nineteen eighties, the twenty tens, the nineties and the two thousands."],
+  ["In 1850, for 60s, $1800s, 1000s of them.", "In 1850, for 60s, $1800s, 1000s of them."],
   ["Up 3.5-4.2 percent.", "Up 3.5 to 4.2 percent."],
 ];
 for (const [given, said] of cases) assert.equal(sayable(given, now), said);
 if (process.env.TZ === "America/New_York") assert.equal(sayable("2026-12-06T19:30:00Z", now), "December 6th at 2:30 PM");
-console.log(`ok   ${cases.length} dates, scores, ranges and sizes said for the ear`);
+console.log(`ok   ${cases.length} dates, scores, ranges, sizes and decades said for the ear`);

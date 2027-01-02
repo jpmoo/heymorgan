@@ -36,7 +36,7 @@ const KOKORO_RATE = 24000;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 // Written for the eye, said for the ear: a date as 2026-12-06 was read out as "two thousand six…". Dates become
-// "December 6th" (with the year only when it is not this one); a score or range "27 to 0"; a size "4 by 4". Done here,
+// "December 6th" (with the year only when it is not this one); a score or range "27 to 0"; a size "4 by 4"; "1800s" "eighteen hundreds". Done here,
 // where every voice is made, so every device, the web and a preview say the same.
 export function sayable(text, now = new Date()) {
   return String(text).replace(/\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?\b/g,
@@ -59,8 +59,15 @@ export function sayable(text, now = new Date()) {
     .replace(/(?<![\w.:/\-–—])(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)(?![\w:/\-–—]|\.\d)/g,
       (whole, a, b) => (/^\d{3}$/.test(a) && /^\d{4}$/.test(b) ? whole : `${a} to ${b}`))
     // A size, "4x4" or "1920 × 1080": "4 by 4", not "4 ex 4". Not hex (0x1F), nor "2x" alone.
-    .replace(/(?<![\w.])(\d+(?:\.\d+)?)\s*[x×X]\s*(\d+(?:\.\d+)?)(?!\w|\.\d)/g, "$1 by $2");
+    .replace(/(?<![\w.])(\d+(?:\.\d+)?)\s*[x×X]\s*(\d+(?:\.\d+)?)(?!\w|\.\d)/g, "$1 by $2")
+    // A century or a decade: "1800s" was read out as "one thousand eight hundreds". "Eighteen hundreds", "nineteen
+    // eighties", "twenty tens", and "the '90s" "the nineties". Not "60s" alone, which may be seconds.
+    .replace(/(?<![\w.,$£€])(1[1-9]|20)(\d)0['’]?s\b/g, (whole, century, ten) => (century + ten === "200" ? "two thousands"
+      : `${CENTURIES[century]} ${ten === "0" ? "hundreds" : TENS[ten]}`))
+    .replace(/(?<!\w)['’‘]([1-9])0s\b/g, (whole, ten) => TENS[ten]);
 }
+const CENTURIES = { 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen", 19: "nineteen", 20: "twenty" };
+const TENS = ["", "tens", "twenties", "thirties", "forties", "fifties", "sixties", "seventies", "eighties", "nineties"];
 export const KOKORO_VOICES = ("af_alloy,af_aoede,af_bella,af_heart,af_jessica,af_kore,af_nicole,af_nova,af_river,af_sarah,af_sky,"
   + "am_adam,am_echo,am_eric,am_fenrir,am_liam,am_michael,am_onyx,am_puck,am_santa,bf_alice,bf_emma,bf_isabella,bf_lily,"
   + "bm_daniel,bm_fable,bm_george,bm_lewis").split(",");
